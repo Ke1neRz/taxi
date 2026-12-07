@@ -76,7 +76,10 @@ services:
       retries: 12
 
   superset:
-    image: apache/superset:4.1.1
+    build:
+      context: .
+      dockerfile: docker/superset/Dockerfile
+    image: taxi-superset:4.1.1
     container_name: superset
     restart: unless-stopped
     depends_on:
@@ -84,14 +87,24 @@ services:
         condition: service_healthy
       superset-redis:
         condition: service_healthy
+      clickhouse:
+        condition: service_healthy
     environment:
       SUPERSET_CONFIG_PATH: /app/pythonpath/superset_config.py
       SUPERSET_SECRET_KEY: "${SUPERSET_SECRET_KEY:?Set SUPERSET_SECRET_KEY in .env}"
       SQLALCHEMY_DATABASE_URI: "postgresql+psycopg2://${SUPERSET_DB_USER}:${SUPERSET_DB_PASSWORD}@superset-db:5432/${SUPERSET_DB_NAME}"
       REDIS_URL: "redis://superset-redis:6379/0"
+      SUPERSET_ADMIN_USER: "${SUPERSET_ADMIN_USER:?Set SUPERSET_ADMIN_USER in .env}"
+      SUPERSET_ADMIN_PASSWORD: "${SUPERSET_ADMIN_PASSWORD:?Set SUPERSET_ADMIN_PASSWORD in .env}"
+      SUPERSET_ADMIN_EMAIL: "${SUPERSET_ADMIN_EMAIL:?Set SUPERSET_ADMIN_EMAIL in .env}"
+      SUPERSET_CLICKHOUSE_NAME: "${SUPERSET_CLICKHOUSE_NAME:-Taxi ClickHouse}"
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: "8123"
+      CLICKHOUSE_DATABASE: "${CLICKHOUSE_DATABASE:-taxi}"
+      CLICKHOUSE_USER: "${CLICKHOUSE_USER:-default}"
+      CLICKHOUSE_PASSWORD: "${CLICKHOUSE_PASSWORD:-}"
     volumes:
       - ./docker/superset/superset_config.py:/app/pythonpath/superset_config.py:ro
-    command: ["superset", "run", "-h", "0.0.0.0", "-p", "8088"]
     ports:
       - "${SUPERSET_PORT:-8088}:8088"
     healthcheck:
