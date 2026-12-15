@@ -1,4 +1,4 @@
-"""Порт репозитория для звездообразной модели аналитики такси."""
+"""Порт репозитория для звездообразной модели аналитики такси (Ports & Adapters)."""
 
 from __future__ import annotations
 
@@ -16,31 +16,35 @@ class Repository(Protocol):
         ...
 
     def upsert_users(self, users: list[User]) -> None:
-        """Сохранить справочник пассажиров."""
+        """Идемпотентно сохранить справочник пассажиров."""
         ...
 
     def upsert_taxists(self, taxists: list[Taxist]) -> None:
-        """Сохранить справочник водителей."""
+        """Идемпотентно сохранить справочник водителей."""
         ...
 
     def upsert_tarifs(self, tarifs: list[Tarif]) -> None:
-        """Сохранить справочник тарифов."""
+        """Идемпотентно сохранить справочник тарифов."""
         ...
 
     def upsert_weathers(self, weathers: list[Weather]) -> None:
-        """Сохранить справочник погодных условий."""
+        """Идемпотентно сохранить справочник погодных условий."""
         ...
 
     def upsert_dates(self, dates: list[DimDate]) -> None:
-        """Сохранить измерение дат."""
+        """Идемпотентно сохранить измерение дат."""
         ...
 
     def upsert_times(self, times: list[DimTime]) -> None:
-        """Сохранить измерение времени."""
+        """Идемпотентно сохранить измерение времени."""
         ...
 
     def max_timestamp(self) -> datetime | None:
         """Вернуть последний timestamp фактов или None при пустом хранилище."""
+        ...
+
+    def max_trip_id(self) -> int:
+        """Вернуть максимальный ID поездки (0, если таблица пуста)."""
         ...
 
     def insert_trips(self, trips: list[Trip]) -> None:

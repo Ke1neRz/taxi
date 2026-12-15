@@ -1,9 +1,23 @@
-"""Доменные модели звездообразной модели аналитики такси."""
+"""Доменные модели звездообразной модели аналитики такси.
+
+Чистый доменный слой: неизменяемые ``dataclass(frozen=True, slots=True)``
+без внешних зависимостей (не знают о ClickHouse, Pydantic или HTTP).
+"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime, time
+from enum import StrEnum
+
+
+class WeatherKind(StrEnum):
+    """Категории погодных условий поездки."""
+
+    CLEAR = "ясно"
+    CLOUDY = "облачно"
+    RAIN = "дождь"
+    SNOW = "снег"
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,14 +62,10 @@ class Tarif:
 
 @dataclass(frozen=True, slots=True)
 class Weather:
-    """Категория погоды и её измерения на момент поездки."""
+    """Категория погодных условий из справочника погоды."""
 
     id: int
     weather: str
-    temperature: float
-    precipitation: str
-    wind_speed: float
-    humidity: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,7 +113,7 @@ class Route:
 
 @dataclass(frozen=True, slots=True)
 class Trip:
-    """Факт поездки со ссылками на справочники и измерения."""
+    """Факт поездки со ссылками на справочники и аналитическими метриками."""
 
     id: int
     user_id: int

@@ -1,8 +1,13 @@
-"""ClickHouse-адаптер batch-хранилища taxi-звезды."""
+"""ClickHouse-адаптер batch-хранилища taxi-звезды.
+
+Батчевая вставка фактов одним запросом ``INSERT`` и идемпотентное обновление
+справочников (удаление старых id перед вставкой, чтобы перезапуск контейнера не
+плодил дубликаты в ``MergeTree``). Соединение создаётся лениво.
+"""
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import clickhouse_connect
@@ -12,19 +17,78 @@ from generator.models import DimDate, DimTime, Tarif, Taxist, Trip, User, Weathe
 
 from .base import Repository
 
+_USERS_COLUMNS = [
+    "id",
+    "name",
+    "second_name",
+    "count_trips",
+    "rating",
+    "phone_number",
+    "gender",
+]
+_TAXISTS_COLUMNS = [
+    "id",
+    "name",
+    "second_name",
+    "phone_number",
+    "gender",
+    "rating",
+    "license_number",
+    "car_model",
+    "car_number",
+    "experience",
+]
+_TARIFS_COLUMNS = ["id", "name", "base_cost", "cost_per_km", "description"]
+_WEATHER_COLUMNS = ["id", "weather"]
+_DIM_DATE_COLUMNS = [
+    "id",
+    "date_value",
+    "day",
+    "month",
+    "year",
+    "day_of_week",
+    "week",
+    "quarter",
+]
+_DIM_TIME_COLUMNS = ["id", "hour", "minute", "part_of_day"]
+_TRIPS_COLUMNS = [
+    "id",
+    "user_id",
+    "taxist_id",
+    "tarif_id",
+    "weather_id",
+    "date_start_id",
+    "time_start_id",
+    "date_end_id",
+    "time_end_id",
+    "start_latitude",
+    "start_longitude",
+    "end_latitude",
+    "end_longitude",
+    "intermediate_points",
+    "datetime_start",
+    "datetime_end",
+    "child_seat",
+    "pets",
+    "rating",
+    "cost",
+    "distance_km",
+    "travel_time_seconds",
+    "taxist_count",
+    "is_anomaly",
+    "weather_category",
+    "tarif_name",
+]
+
 
 class ClickHouseRepository(Repository):
-    """Создать taxi-звезду и записывать справочники batch-вызовами."""
+    """Пишет справочники и факты поездок в ClickHouse через ``clickhouse-connect``."""
 
     def __init__(self, settings: ClickHouseSettings) -> None:
-        """Сохранить настройки ClickHouse и отложить соединение."""
-
         self._settings = settings
         self._client: Any | None = None
 
     def _conn(self) -> Any:
-        """Вернуть лениво созданный клиент без привязки к существующей базе."""
-
         if self._client is None:
             self._client = clickhouse_connect.get_client(
                 host=self._settings.host,
@@ -35,35 +99,56 @@ class ClickHouseRepository(Repository):
         return self._client
 
     def ensure_schema(self) -> None:
-        """Идемпотентно создать таблицы taxi-звезды и фактов поездок."""
+        """Идемпотентно гарантировать наличие таблиц и Materialized Views.
 
-        database = self._settings.database
+        Основная инициализация выполняется SQL init-скриптом ClickHouse
+        (``clickhouse/init/01_schema.sql``); этот метод служит страховкой
+        для локальных прогонов и кастомных БД.
+        """
+
+        db = self._settings.database
         client = self._conn()
-        client.command(f"CREATE DATABASE IF NOT EXISTS {database}")
-        definitions = {
-            "users": (
+        client.command(f"CREATE DATABASE IF NOT EXISTS {db}")
+
+        tables = (
+            (
+                "users",
                 "id UInt64, name String, second_name String, count_trips UInt32, "
-                "rating Float32, phone_number String, gender LowCardinality(String)"
+                "rating Float32, phone_number String, gender LowCardinality(String)",
+                "",
+                "id",
             ),
-            "taxists": (
+            (
+                "taxists",
                 "id UInt64, name String, second_name String, phone_number String, "
                 "gender LowCardinality(String), rating Float32, license_number String, "
-                "car_model String, car_number String, experience UInt16"
+                "car_model String, car_number String, experience UInt16",
+                "",
+                "id",
             ),
-            "tarifs": (
+            (
+                "tarifs",
                 "id UInt64, name LowCardinality(String), base_cost Float64, "
-                "cost_per_km Float64, description String"
+                "cost_per_km Float64, description String",
+                "",
+                "id",
             ),
-            "weather": (
-                "id UInt64, weather LowCardinality(String), temperature Float32, "
-                "precipitation LowCardinality(String), wind_speed Float32, humidity UInt8"
-            ),
-            "dim_date": (
+            ("weather", "id UInt64, weather LowCardinality(String)", "", "id"),
+            (
+                "dim_date",
                 "id UInt32, date_value Date, day UInt8, month UInt8, year UInt16, "
-                "day_of_week LowCardinality(String), week UInt8, quarter UInt8"
+                "day_of_week LowCardinality(String), week UInt8, quarter UInt8",
+                "",
+                "id",
             ),
-            "dim_time": "id UInt32, hour UInt8, minute UInt8, part_of_day LowCardinality(String)",
-            "trips": (
+            (
+                "dim_time",
+                "id UInt32, hour UInt8, minute UInt8, part_of_day LowCardinality(String)",
+                "",
+                "id",
+            ),
+            (
+                "trips",
                 "id UInt64, user_id UInt64, taxist_id UInt64, tarif_id UInt64, "
                 "weather_id UInt64, date_start_id UInt32, time_start_id UInt32, "
                 "date_end_id UInt32, time_end_id UInt32, start_latitude Float64, "
@@ -73,29 +158,20 @@ class ClickHouseRepository(Repository):
                 "child_seat UInt8, pets UInt8, rating Float32, cost Float64, "
                 "distance_km Float64, travel_time_seconds UInt32, taxist_count UInt32, "
                 "is_anomaly UInt8, weather_category LowCardinality(String), "
-                "tarif_name LowCardinality(String)"
+                "tarif_name LowCardinality(String)",
+                " PARTITION BY toYYYYMM(datetime_start)",
+                "(datetime_start, id)",
             ),
-        }
-        order_by = {
-            "users": "id",
-            "taxists": "id",
-            "tarifs": "id",
-            "weather": "id",
-            "dim_date": "id",
-            "dim_time": "id",
-            "trips": "(datetime_start, id)",
-        }
-        for table, columns in definitions.items():
-            partition = (
-                " PARTITION BY toYYYYMM(datetime_start)" if table == "trips" else ""
-            )
+        )
+        for name, columns, partition, order_by in tables:
             client.command(
-                f"CREATE TABLE IF NOT EXISTS {database}.{table} ({columns}) "
-                f"ENGINE = MergeTree{partition} ORDER BY {order_by[table]}"
+                f"CREATE TABLE IF NOT EXISTS {db}.{name} ({columns}) "
+                f"ENGINE = MergeTree{partition} ORDER BY {order_by}"
             )
 
-        aggregations = {
-            "trips_by_hour": (
+        aggregations = (
+            (
+                "trips_by_hour",
                 "hour_start UInt8, part_of_day LowCardinality(String), "
                 "count_trip AggregateFunction(count), "
                 "avg_travel_time AggregateFunction(avg, UInt32), "
@@ -103,32 +179,35 @@ class ClickHouseRepository(Repository):
                 "average_cost AggregateFunction(avg, Float64)",
                 "hour_start",
             ),
-            "trips_by_weekday": (
+            (
+                "trips_by_weekday",
                 "day_of_week LowCardinality(String), part_of_week LowCardinality(String), "
                 "count_trip AggregateFunction(count), "
                 "avg_travel_time AggregateFunction(avg, UInt32), "
                 "average_cost AggregateFunction(avg, Float64)",
                 "day_of_week",
             ),
-            "trips_by_weather": (
+            (
+                "trips_by_weather",
                 "weather LowCardinality(String), count_trip AggregateFunction(count), "
                 "avg_travel_time AggregateFunction(avg, UInt32), "
                 "avg_count_taxist AggregateFunction(avg, UInt32), "
                 "average_cost AggregateFunction(avg, Float64)",
                 "weather",
             ),
-            "trips_by_tarif": (
+            (
+                "trips_by_tarif",
                 "tarif LowCardinality(String), count_trip AggregateFunction(count), "
                 "avg_travel_time AggregateFunction(avg, UInt32), "
                 "average_cost AggregateFunction(avg, Float64), "
                 "avg_count_taxist AggregateFunction(avg, UInt32)",
                 "tarif",
             ),
-        }
-        for table, (columns, key) in aggregations.items():
+        )
+        for name, columns, order_by in aggregations:
             client.command(
-                f"CREATE TABLE IF NOT EXISTS {database}.{table} ({columns}) "
-                f"ENGINE = AggregatingMergeTree ORDER BY {key}"
+                f"CREATE TABLE IF NOT EXISTS {db}.{name} ({columns}) "
+                f"ENGINE = AggregatingMergeTree ORDER BY {order_by}"
             )
 
         materialized_views = (
@@ -142,8 +221,7 @@ class ClickHouseRepository(Repository):
                 "countState() AS count_trip, "
                 "avgState(travel_time_seconds) AS avg_travel_time, "
                 "avgState(taxist_count) AS avg_count_taxist, avgState(cost) AS average_cost",
-                f"FROM {database}.trips "
-                "GROUP BY hour_start, part_of_day",
+                f"FROM {db}.trips GROUP BY hour_start, part_of_day",
             ),
             (
                 "trips_by_weekday_mv",
@@ -151,12 +229,11 @@ class ClickHouseRepository(Repository):
                 "arrayElement(['понедельник', 'вторник', 'среда', 'четверг', "
                 "'пятница', 'суббота', 'воскресенье'], "
                 "toDayOfWeek(datetime_start, 1)) AS day_of_week, "
-                "multiIf(toDayOfWeek(datetime_start, 1) >= 6, "
-                "'выходные', 'будни') AS part_of_week, "
+                "multiIf(toDayOfWeek(datetime_start, 1) >= 6, 'выходные', 'будни') "
+                "AS part_of_week, "
                 "countState() AS count_trip, "
                 "avgState(travel_time_seconds) AS avg_travel_time, avgState(cost) AS average_cost",
-                f"FROM {database}.trips "
-                "GROUP BY day_of_week, part_of_week",
+                f"FROM {db}.trips GROUP BY day_of_week, part_of_week",
             ),
             (
                 "trips_by_weather_mv",
@@ -164,8 +241,7 @@ class ClickHouseRepository(Repository):
                 "weather_category AS weather, countState() AS count_trip, "
                 "avgState(travel_time_seconds) AS avg_travel_time, "
                 "avgState(taxist_count) AS avg_count_taxist, avgState(cost) AS average_cost",
-                f"FROM {database}.trips "
-                "GROUP BY weather_category",
+                f"FROM {db}.trips GROUP BY weather_category",
             ),
             (
                 "trips_by_tarif_mv",
@@ -173,32 +249,47 @@ class ClickHouseRepository(Repository):
                 "tarif_name AS tarif, countState() AS count_trip, "
                 "avgState(travel_time_seconds) AS avg_travel_time, "
                 "avgState(cost) AS average_cost, avgState(taxist_count) AS avg_count_taxist",
-                f"FROM {database}.trips "
-                "GROUP BY tarif_name",
+                f"FROM {db}.trips GROUP BY tarif_name",
             ),
         )
         for mv_name, target, select_columns, source in materialized_views:
             client.command(
-                f"CREATE MATERIALIZED VIEW IF NOT EXISTS {database}.{mv_name} "
-                f"TO {database}.{target} AS SELECT {select_columns} {source}"
+                f"CREATE MATERIALIZED VIEW IF NOT EXISTS {db}.{mv_name} "
+                f"TO {db}.{target} AS SELECT {select_columns} {source}"
             )
 
     def _insert(
         self, table: str, columns: list[str], rows: list[tuple[Any, ...]]
     ) -> None:
-        """Выполнить непустую batch-вставку в таблицу."""
-
         if rows:
             self._conn().insert(
                 f"{self._settings.database}.{table}", rows, column_names=columns
             )
 
-    def upsert_users(self, users: list[User]) -> None:
-        """Вставить batch пассажиров."""
+    def _replace_by_id(
+        self,
+        table: str,
+        columns: list[str],
+        ids: list[int],
+        rows: list[tuple[Any, ...]],
+    ) -> None:
+        """Идемпотентная замена справочных строк по ``id`` без дублей при рестарте."""
 
-        self._insert(
+        if not rows:
+            return
+        db = self._settings.database
+        conn = self._conn()
+        id_list = ", ".join(str(int(item_id)) for item_id in ids)
+        conn.command(
+            f"ALTER TABLE {db}.{table} DELETE WHERE id IN ({id_list}) SETTINGS mutations_sync = 1"
+        )
+        self._insert(table, columns, rows)
+
+    def upsert_users(self, users: list[User]) -> None:
+        self._replace_by_id(
             "users",
-            ["id", "name", "second_name", "count_trips", "rating", "phone_number", "gender"],
+            _USERS_COLUMNS,
+            [item.id for item in users],
             [
                 (
                     item.id,
@@ -214,22 +305,10 @@ class ClickHouseRepository(Repository):
         )
 
     def upsert_taxists(self, taxists: list[Taxist]) -> None:
-        """Вставить batch водителей."""
-
-        self._insert(
+        self._replace_by_id(
             "taxists",
-            [
-                "id",
-                "name",
-                "second_name",
-                "phone_number",
-                "gender",
-                "rating",
-                "license_number",
-                "car_model",
-                "car_number",
-                "experience",
-            ],
+            _TAXISTS_COLUMNS,
+            [item.id for item in taxists],
             [
                 (
                     item.id,
@@ -248,11 +327,10 @@ class ClickHouseRepository(Repository):
         )
 
     def upsert_tarifs(self, tarifs: list[Tarif]) -> None:
-        """Вставить batch тарифов."""
-
-        self._insert(
+        self._replace_by_id(
             "tarifs",
-            ["id", "name", "base_cost", "cost_per_km", "description"],
+            _TARIFS_COLUMNS,
+            [item.id for item in tarifs],
             [
                 (item.id, item.name, item.base_cost, item.cost_per_km, item.description)
                 for item in tarifs
@@ -260,30 +338,18 @@ class ClickHouseRepository(Repository):
         )
 
     def upsert_weathers(self, weathers: list[Weather]) -> None:
-        """Вставить batch погодных категорий."""
-
-        self._insert(
+        self._replace_by_id(
             "weather",
-            ["id", "weather", "temperature", "precipitation", "wind_speed", "humidity"],
-            [
-                (
-                    item.id,
-                    item.weather,
-                    item.temperature,
-                    item.precipitation,
-                    item.wind_speed,
-                    item.humidity,
-                )
-                for item in weathers
-            ],
+            _WEATHER_COLUMNS,
+            [item.id for item in weathers],
+            [(item.id, item.weather) for item in weathers],
         )
 
     def upsert_dates(self, dates: list[DimDate]) -> None:
-        """Вставить batch измерений дат."""
-
-        self._insert(
+        self._replace_by_id(
             "dim_date",
-            ["id", "date_value", "day", "month", "year", "day_of_week", "week", "quarter"],
+            _DIM_DATE_COLUMNS,
+            [item.id for item in dates],
             [
                 (
                     item.id,
@@ -300,25 +366,34 @@ class ClickHouseRepository(Repository):
         )
 
     def upsert_times(self, times: list[DimTime]) -> None:
-        """Вставить batch измерений времени."""
-
-        self._insert(
+        self._replace_by_id(
             "dim_time",
-            ["id", "hour", "minute", "part_of_day"],
+            _DIM_TIME_COLUMNS,
+            [item.id for item in times],
             [(item.id, item.hour, item.minute, item.part_of_day) for item in times],
         )
 
     def max_timestamp(self) -> datetime | None:
-        """Вернуть максимальный datetime_start фактов ClickHouse."""
+        """Вернуть максимальный ``datetime_start`` в UTC (``None`` для пустой таблицы)."""
 
         value = self._conn().query(
-            f"SELECT max(datetime_start) FROM {self._settings.database}.trips"
+            f"SELECT maxOrNull(datetime_start) FROM {self._settings.database}.trips"
         ).result_rows[0][0]
-        return value if isinstance(value, datetime) else None
+        if not isinstance(value, datetime):
+            return None
+        if value.tzinfo is None:
+            return value.replace(tzinfo=UTC)
+        return value.astimezone(UTC)
+
+    def max_trip_id(self) -> int:
+        """Вернуть максимальный ``id`` поездки (0, если таблица пуста)."""
+
+        value = self._conn().query(
+            f"SELECT coalesce(maxOrNull(id), 0) FROM {self._settings.database}.trips"
+        ).result_rows[0][0]
+        return int(value or 0)
 
     def insert_trips(self, trips: list[Trip]) -> None:
-        """Вставить batch фактов поездок с координатами маршрута."""
-
         rows = [
             (
                 item.id,
@@ -350,35 +425,4 @@ class ClickHouseRepository(Repository):
             )
             for item in trips
         ]
-        self._insert(
-            "trips",
-            [
-                "id",
-                "user_id",
-                "taxist_id",
-                "tarif_id",
-                "weather_id",
-                "date_start_id",
-                "time_start_id",
-                "date_end_id",
-                "time_end_id",
-                "start_latitude",
-                "start_longitude",
-                "end_latitude",
-                "end_longitude",
-                "intermediate_points",
-                "datetime_start",
-                "datetime_end",
-                "child_seat",
-                "pets",
-                "rating",
-                "cost",
-                "distance_km",
-                "travel_time_seconds",
-                "taxist_count",
-                "is_anomaly",
-                "weather_category",
-                "tarif_name",
-            ],
-            rows,
-        )
+        self._insert("trips", _TRIPS_COLUMNS, rows)

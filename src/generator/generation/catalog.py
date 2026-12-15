@@ -1,27 +1,51 @@
-"""Детерминированные справочники звездообразной модели такси."""
+"""Детерминированные справочники звездообразной модели такси (Factory)."""
 
 from __future__ import annotations
 
 import random
 from datetime import datetime, time
 
-from generator.models import DimDate, DimTime, GeoPoint, Route, Tarif, Taxist, User, Weather
+from generator.models import (
+    DimDate,
+    DimTime,
+    GeoPoint,
+    Route,
+    Tarif,
+    Taxist,
+    User,
+    Weather,
+    WeatherKind,
+)
 
-_NAMES = ("Иван", "Анна", "Павел", "Мария", "Сергей", "Елена")
-_SURNAMES = ("Петров", "Соколов", "Смирнова", "Волков", "Кузнецов", "Орлова")
+_NAMES = ("Иван", "Анна", "Павел", "Мария", "Сергей", "Елена", "Дмитрий", "Ольга")
+_SURNAMES = ("Петров", "Соколов", "Смирнова", "Волков", "Кузнецов", "Орлова", "Морозов", "Лебедева")
 _GENDERS = ("мужчина", "женщина")
-_CAR_MODELS = ("Lada Vesta", "Kia Rio", "Hyundai Solaris", "Toyota Camry")
-_WEATHER_DATA = {
-    "clear": ("ясно", 21.0, "нет", 3.0, 45),
-    "cloudy": ("облачно", 15.0, "нет", 4.0, 60),
-    "rain": ("дождь", 10.0, "дождь", 6.0, 80),
-    "snow": ("снег", -4.0, "снег", 5.0, 75),
+_CAR_MODELS = ("Lada Vesta", "Kia Rio", "Hyundai Solaris", "Toyota Camry", "Skoda Octavia")
+_WEATHER_LABELS = {
+    "clear": WeatherKind.CLEAR.value,
+    "cloudy": WeatherKind.CLOUDY.value,
+    "rain": WeatherKind.RAIN.value,
+    "snow": WeatherKind.SNOW.value,
+}
+_TARIFF_WEIGHTS = {"economy": 0.55, "comfort": 0.32, "business": 0.13}
+_WEATHER_WEIGHTS = {
+    WeatherKind.CLEAR.value: 0.46,
+    WeatherKind.CLOUDY.value: 0.30,
+    WeatherKind.RAIN.value: 0.15,
+    WeatherKind.SNOW.value: 0.09,
+}
+_CITY_COORDS = {
+    "Moscow": (55.7558, 37.6173),
+    "Kazan": (55.7961, 49.1064),
+    "Sochi": (43.5855, 39.7231),
+    "Irkutsk": (52.2869, 104.3050),
+    "Vladivostok": (43.1155, 131.8855),
 }
 _DAY_NAMES = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
 
 
 class TaxiCatalog:
-    """Создать справочники пользователей, таксистов, тарифов и погоды."""
+    """Создавать и хранить справочники пассажиров, водителей, тарифов, погоды и маршрутов."""
 
     def __init__(
         self,
@@ -30,6 +54,7 @@ class TaxiCatalog:
         weather_types: list[str],
         user_count: int = 100,
         seed: int = 42,
+        rng: random.Random | None = None,
     ) -> None:
         """Создать воспроизводимый набор справочных данных."""
 
@@ -37,7 +62,7 @@ class TaxiCatalog:
             raise ValueError("необходим хотя бы один город")
         if user_count < 1:
             raise ValueError("количество пользователей должно быть положительным")
-        self._rng = random.Random(seed)
+        self._rng = rng if rng is not None else random.Random(seed)
         self._users = tuple(self._build_users(user_count))
         self._taxists = tuple(self._build_taxists(max(1, user_count // 5)))
         self._tarifs = tuple(self._build_tarifs(tariffs))
@@ -45,6 +70,12 @@ class TaxiCatalog:
         self._routes = tuple(self._build_routes(cities))
         if not self._tarifs or not self._weathers or not self._routes:
             raise ValueError("справочники тарифов, погоды и маршрутов не должны быть пустыми")
+        self._tarif_weights = [
+            _TARIFF_WEIGHTS.get(item.name, 0.2) for item in self._tarifs
+        ]
+        self._weather_weights = [
+            _WEATHER_WEIGHTS.get(item.weather, 0.2) for item in self._weathers
+        ]
 
     def users(self) -> list[User]:
         """Вернуть справочник пассажиров."""
@@ -62,7 +93,7 @@ class TaxiCatalog:
         return list(self._tarifs)
 
     def weathers(self) -> list[Weather]:
-        """Вернуть справочник погоды."""
+        """Вернуть справочник погодных категорий."""
 
         return list(self._weathers)
 
@@ -71,30 +102,37 @@ class TaxiCatalog:
 
         return list(self._routes)
 
-    def random_user(self) -> User:
+    def random_user(self, rng: random.Random | None = None) -> User:
         """Выбрать пассажира из справочника."""
 
-        return self._rng.choice(self._users)
+        source = rng if rng is not None else self._rng
+        return source.choice(self._users)
 
-    def random_taxist(self) -> Taxist:
+    def random_taxist(self, rng: random.Random | None = None) -> Taxist:
         """Выбрать водителя из справочника."""
 
-        return self._rng.choice(self._taxists)
+        source = rng if rng is not None else self._rng
+        return source.choice(self._taxists)
 
-    def random_route(self) -> Route:
-        """Выбрать маршрут из справочника."""
+    def random_route(self, rng: random.Random | None = None) -> Route:
+        """Выбрать маршрут с реалистичной вариацией дистанции."""
 
-        return self._rng.choice(self._routes)
+        source = rng if rng is not None else self._rng
+        base = source.choice(self._routes)
+        distance_km = round(max(3.0, min(30.0, base.distance_km * source.uniform(0.6, 1.8))), 2)
+        return Route(base.start_point, base.end_point, base.intermediate_point, distance_km)
 
-    def random_tarif(self) -> Tarif:
-        """Выбрать тариф из справочника."""
+    def random_tarif(self, rng: random.Random | None = None) -> Tarif:
+        """Выбрать тариф с реалистичным распределением долей."""
 
-        return self._rng.choice(self._tarifs)
+        source = rng if rng is not None else self._rng
+        return source.choices(self._tarifs, weights=self._tarif_weights, k=1)[0]
 
-    def random_weather(self) -> Weather:
-        """Выбрать погоду из справочника."""
+    def random_weather(self, rng: random.Random | None = None) -> Weather:
+        """Выбрать категорию погоды с реалистичными вероятностями."""
 
-        return self._rng.choice(self._weathers)
+        source = rng if rng is not None else self._rng
+        return source.choices(self._weathers, weights=self._weather_weights, k=1)[0]
 
     @staticmethod
     def date_dimension(at: datetime) -> DimDate:
@@ -134,8 +172,8 @@ class TaxiCatalog:
                 id=index,
                 name=self._rng.choice(_NAMES),
                 second_name=self._rng.choice(_SURNAMES),
-                count_trips=self._rng.randint(0, 500),
-                rating=round(self._rng.uniform(3.8, 5.0), 2),
+                count_trips=self._rng.randint(1, 500),
+                rating=round(self._rng.uniform(3.9, 5.0), 2),
                 phone_number=f"+7000{index:07d}",
                 gender=self._rng.choice(_GENDERS),
             )
@@ -152,7 +190,7 @@ class TaxiCatalog:
                 second_name=self._rng.choice(_SURNAMES),
                 phone_number=f"+7999{index:07d}",
                 gender=self._rng.choice(_GENDERS),
-                rating=round(self._rng.uniform(4.0, 5.0), 2),
+                rating=round(self._rng.uniform(4.2, 5.0), 2),
                 license_number=f"LIC-{index:08d}",
                 car_model=self._rng.choice(_CAR_MODELS),
                 car_number=f"A{index:03d}AA",
@@ -165,7 +203,7 @@ class TaxiCatalog:
     def _build_tarifs(names: list[str]) -> list[Tarif]:
         """Создать тарифы с базовой ценой и ценой километра."""
 
-        defaults = {"economy": (180.0, 32.0), "comfort": (260.0, 45.0), "business": (400.0, 70.0)}
+        defaults = {"economy": (180.0, 32.0), "comfort": (260.0, 45.0), "business": (420.0, 72.0)}
         return [
             Tarif(
                 id=index,
@@ -179,20 +217,21 @@ class TaxiCatalog:
 
     @staticmethod
     def _build_weathers(names: list[str]) -> list[Weather]:
-        """Создать погодные категории с измерениями условий поездки."""
+        """Создать справочник погодных категорий."""
 
         return [
-            Weather(index, *_WEATHER_DATA.get(name, (name, 12.0, "нет", 4.0, 60)))
+            Weather(index, _WEATHER_LABELS.get(name, name))
             for index, name in enumerate(names, start=1)
         ]
 
     @staticmethod
     def _build_routes(cities: list[str]) -> list[Route]:
-        """Создать маршруты с координатами выбранных городов."""
+        """Создать опорные маршруты с координатами выбранных городов."""
 
         routes: list[Route] = []
-        for index, _city in enumerate(cities, start=1):
-            start = GeoPoint(55.0 + index * 0.1, 37.0 + index * 0.1)
-            end = GeoPoint(start.latitude + 0.05, start.longitude + 0.08)
-            routes.append(Route(start, end, (), round(3.0 + index * 2.5, 2)))
+        for index, city in enumerate(cities, start=1):
+            base_lat, base_lon = _CITY_COORDS.get(city, (55.0 + index * 0.1, 37.0 + index * 0.1))
+            start = GeoPoint(round(base_lat, 4), round(base_lon, 4))
+            end = GeoPoint(round(base_lat + 0.045, 4), round(base_lon + 0.075, 4))
+            routes.append(Route(start, end, (), round(4.5 + index * 2.2, 2)))
         return routes

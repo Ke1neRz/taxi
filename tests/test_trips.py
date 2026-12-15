@@ -39,6 +39,11 @@ def test_trip_batch_contains_human_readable_metrics_and_links() -> None:
     assert all(0 < trip.travel_time_seconds < 7200 for trip in batch)
     assert all(1 <= trip.rating <= 5 for trip in batch)
     assert all(not trip.is_anomaly for trip in batch)
+    # date_end_id / time_end_id must match real datetime_end, not start + 1s
+    for trip in batch:
+        expected_date, expected_time = generator.dimensions_for(trip.datetime_end)
+        assert trip.date_end_id == expected_date.id
+        assert trip.time_end_id == expected_time.id
 
 
 def test_trip_batch_is_reproducible_with_seed() -> None:
@@ -67,6 +72,33 @@ def test_long_trip_anomaly_increases_duration() -> None:
     assert anomalous_trip.travel_time_seconds > normal_trip.travel_time_seconds
 
 
+def test_seasonal_batch_produces_more_events_at_evening_peak_than_at_night() -> None:
+    generator = _generator(AnomalyPolicy(0.0, 2.0, random.Random(12)))
+    night_start = datetime(2026, 6, 10, 2, 0, tzinfo=UTC)
+    peak_start = datetime(2026, 6, 10, 18, 0, tzinfo=UTC)
+
+    night_trips, _ = generator.generate_seasonal_batch(
+        night_start, night_start + timedelta(hours=1), max_size=200, base_step_seconds=180.0
+    )
+    peak_trips, _ = generator.generate_seasonal_batch(
+        peak_start, peak_start + timedelta(hours=1), max_size=200, base_step_seconds=180.0
+    )
+
+    assert len(peak_trips) > len(night_trips) * 2
+
+
+def test_realtime_batch_always_produces_multiple_trips_scaled_by_demand() -> None:
+    generator = _generator(AnomalyPolicy(0.0, 2.0, random.Random(12)))
+    night = datetime(2026, 6, 10, 2, 0, tzinfo=UTC)
+    peak = datetime(2026, 6, 10, 18, 0, tzinfo=UTC)
+
+    night_batch = generator.generate_realtime_batch(night, 1.0, max_size=10)
+    peak_batch = generator.generate_realtime_batch(peak, 1.0, max_size=10)
+
+    assert len(night_batch) >= 2
+    assert len(peak_batch) > len(night_batch)
+
+
 def test_sequence_uses_requested_step() -> None:
     generator = _generator(AnomalyPolicy(0.0, 2.0, random.Random(12)))
     at = datetime(2026, 1, 5, 8, tzinfo=UTC)
@@ -75,8 +107,8 @@ def test_sequence_uses_requested_step() -> None:
 
     assert [trip.datetime_start for trip in batch] == [
         at,
-        at.replace(second=0) + timedelta(seconds=60),
-        at.replace(second=0) + timedelta(seconds=120),
+        at + timedelta(seconds=60),
+        at + timedelta(seconds=120),
     ]
 
 
