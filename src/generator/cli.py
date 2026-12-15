@@ -1,4 +1,4 @@
-"""Командная точка входа генератора такси."""
+"""Командная точка входа и композиционный корень генератора такси."""
 
 from __future__ import annotations
 
@@ -8,10 +8,9 @@ import random
 import signal
 import threading
 from collections.abc import Sequence
-from datetime import UTC, datetime
 
 from generator.config import get_settings
-from generator.control import ControlServer
+from generator.control import ControlServer, GeneratorStatus
 from generator.generation.anomalies import AnomalyPolicy
 from generator.generation.catalog import TaxiCatalog
 from generator.generation.trips import TripBatchGenerator
@@ -42,8 +41,6 @@ def _install_signal_handlers(stop_event: threading.Event) -> None:
 
 
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
-    """Разобрать параметры выбора repository и режима запуска."""
-
     parser = argparse.ArgumentParser(prog="taxi-generator")
     parser.add_argument("--once", action="store_true", help="записать один batch и выйти")
     parser.add_argument("--repository", choices=("in-memory", "clickhouse"), default="in-memory")
@@ -51,51 +48,50 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 
 
 def _make_repository(kind: str) -> Repository:
-    """Создать выбранную реализацию repository."""
-
     if kind == "clickhouse":
         return ClickHouseRepository(get_settings().clickhouse)
     return InMemoryRepository()
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Собрать зависимости и запустить генератор поездок."""
+    """Собрать все зависимости (единый сидированный RNG, DI) и запустить генератор."""
 
     args = _parse_args(argv)
     settings = get_settings()
-    _setup_logging(settings.generator.log_level)
+    g = settings.generator
+    _setup_logging(g.log_level)
+
+    rng = random.Random(g.seed)
     catalog = TaxiCatalog(
-        settings.generator.city_list,
-        settings.generator.tariff_list,
-        settings.generator.weather_type_list,
-        seed=settings.generator.seed,
+        g.city_list,
+        g.tariff_list,
+        g.weather_type_list,
+        seed=g.seed,
+        rng=rng,
     )
+    anomaly_policy = AnomalyPolicy(g.anomaly_probability, g.anomaly_strength, rng)
     batch_generator = TripBatchGenerator(
         catalog=catalog,
-        seed=settings.generator.seed,
-        anomaly_policy=AnomalyPolicy(
-            settings.generator.anomaly_probability,
-            settings.generator.anomaly_strength,
-            random.Random(settings.generator.seed),
-        ),
-        origin=datetime.now(UTC),
+        seed=g.seed,
+        anomaly_policy=anomaly_policy,
+        origin=g.backfill_start_dt,
+        rng=rng,
     )
     stop_event = threading.Event()
+    status = GeneratorStatus(g.batch_size, g.interval_seconds)
     _install_signal_handlers(stop_event)
+
     service = build_service(
         settings=settings,
         batch_generator=batch_generator,
         repository=_make_repository(args.repository),
         stop_event=stop_event,
+        status=status,
     )
     if args.once:
         service.run_once()
     else:
-        control = ControlServer(
-            settings.generator.control_host,
-            settings.generator.control_port,
-            stop_event,
-        )
+        control = ControlServer(g.control_host, g.control_port, stop_event, status)
         control.start()
         try:
             service.run()
