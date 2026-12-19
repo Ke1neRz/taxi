@@ -1,0 +1,169 @@
+"""Тонкий REST-клиент Apache Superset без глобального изменяемого состояния.
+
+Используется скриптами ``provision_dashboard.py``, ``build_dashboard.py``
+и ``verify_all.py`` для авторизации (JWT + CSRF + cookie jar), создания
+датасетов/чартов/дашборда и проверки выполнения запросов ``/chart/data``.
+"""
+
+from __future__ import annotations
+
+import http.cookiejar
+import json
+import os
+import urllib.error
+import urllib.request
+from typing import Any
+
+
+class SupersetClient:
+    """Инкапсулирует HTTP-сессию, JWT и CSRF-токен для Superset REST API v1."""
+
+    def __init__(self, base_url: str | None = None, timeout: int = 60) -> None:
+        self.base_url = (
+            base_url or os.environ.get("SUPERSET_BASE", "http://superset:8088/api/v1")
+        ).rstrip("/")
+        self._timeout = timeout
+        self._opener = urllib.request.build_opener(
+            urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar())
+        )
+        self._token: str | None = None
+        self._csrf_token: str | None = None
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Выполнить HTTP-запрос к Superset API и вернуть JSON-ответ."""
+
+        headers = {"Content-Type": "application/json"}
+        if self._token:
+            headers["Authorization"] = f"Bearer {self._token}"
+        if self._csrf_token:
+            headers["X-CSRFToken"] = self._csrf_token
+        body = json.dumps(payload).encode("utf-8") if payload is not None else None
+        req = urllib.request.Request(
+            f"{self.base_url}{path}", data=body, headers=headers, method=method
+        )
+        try:
+            with self._opener.open(req, timeout=self._timeout) as response:
+                return json.loads(response.read().decode("utf-8") or "{}")
+        except urllib.error.HTTPError as error:
+            details = error.read().decode("utf-8", errors="replace")
+            raise RuntimeError(
+                f"Superset API {method} {path}: {error.code} {details}"
+            ) from error
+
+    def login(self, username: str | None = None, password: str | None = None) -> None:
+        """Авторизоваться и получить JWT + CSRF token."""
+
+        user = username or os.environ["SUPERSET_ADMIN_USER"]
+        pwd = password or os.environ["SUPERSET_ADMIN_PASSWORD"]
+        result = self.request(
+            "POST",
+            "/security/login",
+            {"username": user, "password": pwd, "provider": "db", "refresh": True},
+        )
+        self._token = str(result["access_token"])
+        csrf = self.request("GET", "/security/csrf_token/").get("result")
+        self._csrf_token = str(csrf) if csrf else None
+
+    def list_items(self, path: str) -> list[dict[str, Any]]:
+        """Вернуть массив ``result`` из list endpoint Superset."""
+
+        items = self.request("GET", path).get("result", [])
+        return list(items) if isinstance(items, list) else []
+
+    def find_database_id(self, database_name: str) -> int:
+        """Найти ID зарегистрированного подключения БД по имени."""
+
+        for item in self.list_items("/database/?q=(page_size:100)"):
+            if item.get("database_name") == database_name:
+                return int(item["id"])
+        raise RuntimeError(f"ClickHouse connection {database_name!r} was not initialized.")
+
+    def ensure_dataset(
+        self,
+        database_id: int,
+        table_name: str,
+        *,
+        schema: str,
+        sql: str | None = None,
+    ) -> int:
+        """Найти или создать physical/virtual dataset и вернуть его ID."""
+
+        for dataset in self.list_items("/dataset/?q=(page_size:500)"):
+            if dataset.get("table_name") == table_name and dataset.get("schema") == schema:
+                return int(dataset["id"])
+
+        payload: dict[str, Any] = {
+            "database": database_id,
+            "table_name": table_name,
+            "schema": schema,
+            "is_managed_externally": False,
+        }
+        if sql is not None:
+            payload["sql"] = sql
+        created = self.request("POST", "/dataset/", payload)
+        dataset_id = created.get("id") or created.get("result", {}).get("id")
+        if dataset_id is None:
+            raise RuntimeError(f"Superset did not return an ID for dataset {table_name!r}.")
+        return int(dataset_id)
+
+    def ensure_chart(
+        self,
+        name: str,
+        viz_type: str,
+        dataset_id: int,
+        params: dict[str, Any],
+    ) -> int:
+        """Идемпотентно создать или обновить чарт с указанными параметрами."""
+
+        existing = next(
+            (
+                chart
+                for chart in self.list_items("/chart/?q=(page_size:500)")
+                if chart.get("slice_name") == name
+            ),
+            None,
+        )
+        payload = {
+            "slice_name": name,
+            "viz_type": viz_type,
+            "datasource_id": dataset_id,
+            "datasource_type": "table",
+            "params": json.dumps(params),
+        }
+        if existing is None:
+            saved = self.request("POST", "/chart/", payload)
+        else:
+            saved = self.request("PUT", f"/chart/{existing['id']}", payload)
+            saved.setdefault("id", existing["id"])
+        chart_id = saved.get("id") or saved.get("result", {}).get("id")
+        if chart_id is None:
+            raise RuntimeError(f"Superset did not return an ID for chart {name!r}.")
+        return int(chart_id)
+
+    def verify_chart(self, dataset_id: int, params: dict[str, Any]) -> tuple[bool, str]:
+        """Проверить выполнение SQL-запроса чарта через ``POST /chart/data``."""
+
+        query = dict(params)
+        query.pop("datasource", None)
+        payload = {
+            "datasource": {"id": dataset_id, "type": "table"},
+            "queries": [query],
+        }
+        try:
+            response = self.request("POST", "/chart/data", payload)
+        except RuntimeError as exc:
+            return False, str(exc)[:200]
+        if response.get("errors"):
+            return False, str(response["errors"][0])[:200]
+        results = response.get("result") or []
+        if not results:
+            return False, "empty result"
+        first = results[0]
+        if first.get("error"):
+            return False, str(first["error"])[:200]
+        return True, f"rows={len(first.get('data') or [])}"
