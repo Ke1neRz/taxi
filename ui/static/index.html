@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Taxi Streaming Analytics — Operations UI</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <div class="header-inner">
+    <div class="brand">
+      <div class="logo">TX</div>
+      <div class="brand-name">Taxi Streaming Analytics</div>
+    </div>
+    <div class="brand-sub">статус · поток поездок · ClickHouse · MV</div>
+    <div class="header-right">
+      <a class="nav-link" id="supersetLink" href="http://localhost:8088" target="_blank" rel="noopener">Superset ↗</a>
+      <a class="nav-link" id="jupyterLink" href="http://localhost:8888/lab" target="_blank" rel="noopener">Jupyter ↗</a>
+      <span class="live"><span class="dot" id="liveDot"></span><span id="liveText">опрашиваю…</span></span>
+      <span id="clock"></span>
+      <button class="theme-toggle" id="themeBtn" onclick="toggleTheme()" title="Сменить тему">☀️</button>
+    </div>
+  </div>
+</header>
+
+<main>
+  <div class="grid">
+    <div class="card">
+      <div class="card-label">ClickHouse</div>
+      <div id="chPill" class="pill loading">…</div>
+      <div id="chLatency" class="card-sub"></div>
+    </div>
+    <div class="card">
+      <div class="card-label">Superset BI</div>
+      <div id="ssPill" class="pill loading">…</div>
+      <div id="ssHttp" class="card-sub"></div>
+    </div>
+    <div class="card">
+      <div class="card-label">JupyterLab</div>
+      <div id="jpPill" class="pill loading">…</div>
+      <div id="jpHttp" class="card-sub"></div>
+    </div>
+    <div class="card">
+      <div class="card-label">Генератор</div>
+      <div id="genPill" class="pill loading">…</div>
+      <div id="genStats" class="card-sub"></div>
+    </div>
+    <div class="card">
+      <div class="card-label">Всего поездок</div>
+      <div id="rowsTotal" class="card-value">—</div>
+      <div id="rowsSub" class="card-sub"></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <div class="seg">
+        <button id="tabStatus" class="active" onclick="showTab('status')">Статус и поток</button>
+        <button id="tabData" onclick="showTab('data')">Данные в ClickHouse</button>
+        <button id="tabLogs" onclick="showTab('logs')">Логи контейнеров</button>
+      </div>
+    </div>
+
+    <div class="panel-body">
+      <div id="statusView">
+        <h2>Метрики в реальном времени</h2>
+        <div class="charts-row">
+          <div class="chart-card">
+            <div class="chart-title">Задержка ClickHouse, мс</div>
+            <div class="chart" id="latChart"></div>
+          </div>
+          <div class="chart-card">
+            <div class="chart-title">Поток поездок, строк/опрос</div>
+            <div class="chart" id="rateChart"></div>
+          </div>
+        </div>
+
+        <h2 style="margin-top:22px">Управление генератором</h2>
+        <div class="gen-status">
+          <div class="gen-mode" id="genMode">—</div>
+          <div class="progress"><div class="progress-bar" id="genProgress" style="width:0%"></div></div>
+          <div class="gen-meta">
+            <span>таймстемп: <b class="mono" id="genCurrentTs">—</b></span>
+            <span>batch_size: <b id="genBatchSize">—</b></span>
+            <span>интервал: <b id="genInterval">—</b></span>
+          </div>
+        </div>
+        <div class="controls" style="margin-top:12px">
+          <button class="stop" id="toggleBtn" onclick="toggleGenerator()">⏸ Пауза</button>
+          <input type="number" id="inBatch" min="1" max="10000" placeholder="batch_size" style="width:120px">
+          <input type="number" id="inInterval" min="0.1" max="60" step="0.1" placeholder="interval (с)" style="width:125px">
+          <button class="primary" onclick="applyRate()">Применить темп</button>
+          <span id="ctrlMsg" class="card-sub"></span>
+        </div>
+
+        <h2 style="margin-top:22px">Витрины Materialized Views (real-time)</h2>
+        <div class="charts-row">
+          <div class="chart-card">
+            <div class="chart-title">Тарифы (trips_by_tarif)</div>
+            <div id="mvTariffs" class="mv-list"></div>
+          </div>
+          <div class="chart-card">
+            <div class="chart-title">Погодные условия (trips_by_weather)</div>
+            <div id="mvWeather" class="mv-list"></div>
+          </div>
+        </div>
+
+        <h2 style="margin-top:22px">Аптайм сервисов</h2>
+        <div id="uptime"></div>
+
+        <h2 style="margin-top:22px">Детали потока</h2>
+        <div class="rows" id="flowDetail"></div>
+      </div>
+
+      <div id="dataView">
+        <h2>Просмотр таблиц и Materialized Views</h2>
+        <div class="controls">
+          <select id="tableSel" onchange="onTableChange()"></select>
+          <select id="limitSel" onchange="loadData()">
+            <option>15</option><option selected>30</option><option>50</option><option>100</option>
+          </select>
+          <button class="ghost" onclick="loadData()">Обновить</button>
+          <span id="dataMeta"></span>
+        </div>
+        <div class="filters" id="filters">
+          <div class="f-group f-search">
+            <label>Поиск</label>
+            <input type="text" id="fSearch" placeholder="id / тариф / погода…">
+          </div>
+          <div class="f-group">
+            <label>Тариф</label>
+            <select id="fTarif"><option value="">все</option></select>
+          </div>
+          <div class="f-group">
+            <label>Погода</label>
+            <select id="fWeather"><option value="">все</option></select>
+          </div>
+          <div class="f-group">
+            <label>Аномалии</label>
+            <select id="fAnomaly"><option value="">все</option><option value="1">только аномалии</option><option value="0">обычные</option></select>
+          </div>
+          <div class="f-group">
+            <label>От</label>
+            <input type="date" id="fFromDate">
+          </div>
+          <div class="f-group">
+            <label>До</label>
+            <input type="date" id="fToDate">
+          </div>
+          <div class="f-group">
+            <label>Агрегация</label>
+            <div class="seg-mini" id="aggSeg">
+              <button data-agg="" class="active" onclick="setAgg('');loadData()">сырые</button>
+              <button data-agg="minute" onclick="setAgg('minute');loadData()">по мин</button>
+              <button data-agg="hour" onclick="setAgg('hour');loadData()">по час</button>
+            </div>
+          </div>
+          <div class="f-actions">
+            <button class="primary" onclick="loadData()">Применить</button>
+            <button class="ghost" onclick="clearFilters()">Сброс</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table id="dataTable"><thead></thead><tbody></tbody></table>
+        </div>
+      </div>
+
+      <div id="logsView">
+        <h2>Логи контейнеров Compose</h2>
+        <div class="log-tabs" id="logTabs"></div>
+        <div class="log-controls">
+          <select id="logTail" onchange="loadLogs()">
+            <option>100</option><option selected>300</option><option>1000</option>
+          </select>
+          <label class="log-auto"><input type="checkbox" id="logAuto" checked> автообновление</label>
+          <span id="logMeta" class="card-sub"></span>
+        </div>
+        <pre class="log-view" id="logView">—</pre>
+      </div>
+    </div>
+  </div>
+</main>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
