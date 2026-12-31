@@ -1,9 +1,9 @@
-"""Конфигурация генератора такси из переменных окружения."""
+"""Конфигурация генератора такси из переменных окружения и ``.env``."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 
 from pydantic import Field
@@ -11,7 +11,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class ClickHouseSettings(BaseSettings):
-    """Настройки подключения к ClickHouse с префиксом CLICKHOUSE_."""
+    """Настройки подключения к ClickHouse с префиксом ``CLICKHOUSE_``."""
 
     model_config = SettingsConfigDict(
         env_prefix="CLICKHOUSE_",
@@ -29,7 +29,7 @@ class ClickHouseSettings(BaseSettings):
 
 
 class GeneratorSettings(BaseSettings):
-    """Настройки генерации с префиксом GENERATOR_."""
+    """Настройки генерации с префиксом ``GENERATOR_``."""
 
     model_config = SettingsConfigDict(
         env_prefix="GENERATOR_",
@@ -39,11 +39,13 @@ class GeneratorSettings(BaseSettings):
         case_sensitive=False,
     )
 
-    batch_size: int = Field(default=100, ge=1)
-    interval_seconds: float = Field(default=1.0, ge=0.0)
-    backfill_start: str = Field(default="2025-01-01T00:00:00")
-    backfill_step_seconds: float = Field(default=60.0, ge=0.1)
-    realtime_step_seconds: float = Field(default=1.0, ge=0.1)
+    batch_size: int = Field(default=2000, ge=1, le=10000)
+    interval_seconds: float = Field(default=2.0, ge=0.0)
+    backfill_days: int = Field(default=14, ge=1, le=365)
+    backfill_start: str = Field(default="")
+    backfill_step_seconds: float = Field(default=2.5, ge=0.1)
+    realtime_step_seconds: float = Field(default=2.0, ge=0.1)
+    realtime_batch_size: int = Field(default=3, ge=2, le=5000)
     seed: int = Field(default=42)
     anomaly_probability: float = Field(default=0.02, ge=0.0, le=1.0)
     anomaly_strength: float = Field(default=3.0, ge=0.0)
@@ -64,31 +66,45 @@ class GeneratorSettings(BaseSettings):
 
         return [item.strip() for item in value.split(",") if item.strip()]
 
+    def resolve_backfill_start(self, now: datetime | None = None) -> datetime:
+        """Вернуть начало бэкфилла в UTC (явный ISO или ``now - backfill_days``)."""
+
+        if self.backfill_start.strip():
+            parsed = datetime.fromisoformat(self.backfill_start.strip())
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=UTC)
+            return parsed.astimezone(UTC)
+        ref = now if now is not None else datetime.now(UTC)
+        return (ref - timedelta(days=self.backfill_days)).replace(
+            minute=0, second=0, microsecond=0
+        )
+
     @property
     def backfill_start_dt(self) -> datetime:
         """Вернуть начало бэкфилла как UTC datetime."""
 
-        parsed = datetime.fromisoformat(self.backfill_start)
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=UTC)
-        return parsed
+        return self.resolve_backfill_start()
+
+    def trend_horizon_days(self, now: datetime | None = None) -> float:
+        """Вернуть длительность окна тренда в днях (минимум 1 день)."""
+
+        if not self.backfill_start.strip():
+            return float(self.backfill_days)
+        ref = now if now is not None else datetime.now(UTC)
+        start = self.resolve_backfill_start(ref)
+        span_days = max(1.0, (ref - start).total_seconds() / 86400.0)
+        return min(365.0, span_days)
 
     @property
     def city_list(self) -> list[str]:
-        """Вернуть настроенные города в виде списка."""
-
         return self._split_values(self.cities)
 
     @property
     def tariff_list(self) -> list[str]:
-        """Вернуть настроенные тарифы в виде списка."""
-
         return self._split_values(self.tariffs)
 
     @property
     def weather_type_list(self) -> list[str]:
-        """Вернуть категории погоды поездки в виде списка."""
-
         return self._split_values(self.weather_types)
 
 

@@ -1,9 +1,10 @@
-"""Повторные попытки с экспоненциальной задержкой для отказоустойчивости."""
+"""Повторные попытки с экспоненциальной задержкой и поддержкой graceful shutdown."""
 
 from __future__ import annotations
 
 import logging
 import random
+import threading
 import time
 from collections.abc import Callable
 from typing import TypeVar
@@ -14,11 +15,11 @@ T = TypeVar("T")
 
 
 class RetryError(Exception):
-    """Ошибка, возникающая после исчерпания всех попыток."""
+    """Ошибка, возникающая после исчерпания всех попыток или прерывания по shutdown."""
 
 
 class RetryPolicy:
-    """Выполнить операцию с ограниченным числом повторов и backoff."""
+    """Выполнить операцию с ограниченным числом повторов, backoff и прерываемым ожиданием."""
 
     def __init__(
         self,
@@ -27,10 +28,9 @@ class RetryPolicy:
         max_delay: float,
         backoff_factor: float = 2.0,
         jitter: float = 0.1,
-        sleep: Callable[[float], None] = time.sleep,
+        sleep: Callable[[float], None] | None = None,
+        stop_event: threading.Event | None = None,
     ) -> None:
-        """Создать политику повторов с проверенными параметрами задержки."""
-
         if max_attempts < 1:
             raise ValueError("max_attempts must be positive")
         if base_delay < 0.0 or max_delay < 0.0:
@@ -45,6 +45,7 @@ class RetryPolicy:
         self._backoff_factor = backoff_factor
         self._jitter = jitter
         self._sleep = sleep
+        self._stop_event = stop_event
 
     def execute(self, fn: Callable[[], T]) -> T:
         """Выполнить функцию и повторить её после временной ошибки."""
@@ -65,12 +66,20 @@ class RetryPolicy:
                     exc,
                     delay,
                 )
-                self._sleep(delay)
+                if self._wait(delay):
+                    raise RetryError("повтор операции прерван сигналом остановки") from exc
         raise AssertionError("retry loop must return or raise")
 
-    def _backoff_delay(self, attempt: int) -> float:
-        """Рассчитать ограниченную экспоненциальную задержку с jitter."""
+    def _wait(self, delay: float) -> bool:
+        """Подождать ``delay`` секунд; вернуть ``True``, если пришёл сигнал остановки."""
 
+        if self._stop_event is not None:
+            return self._stop_event.wait(delay)
+        sleep_fn = self._sleep if self._sleep is not None else time.sleep
+        sleep_fn(delay)
+        return False
+
+    def _backoff_delay(self, attempt: int) -> float:
         base = self._base_delay * (self._backoff_factor ** (attempt - 1))
         capped = min(base, self._max_delay)
         return capped * (1.0 + random.uniform(-self._jitter, self._jitter))

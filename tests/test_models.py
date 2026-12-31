@@ -1,6 +1,6 @@
 from datetime import UTC, datetime, timedelta
 
-from generator.models import GeoPoint, Tarif, Trip, Weather
+from generator.models import GeoPoint, Tarif, Trip, Weather, WeatherKind
 
 
 def test_trip_calculates_travel_time() -> None:
@@ -33,7 +33,7 @@ def test_trip_calculates_travel_time() -> None:
 
 def test_reference_records_have_separate_tarif_and_weather_dimensions() -> None:
     tarif = Tarif(2, "comfort", 260.0, 45.0, "Комфорт")
-    weather = Weather(1, "ясно", 21.0, "нет", 3.0, 45)
+    weather = Weather(1, WeatherKind.CLEAR.value)
 
     assert tarif.name == "comfort"
     assert weather.weather == "ясно"

@@ -7,6 +7,7 @@ ENV PYTHONPATH=/app/src \
 
 COPY pyproject.toml ./
 COPY src ./src
+COPY clickhouse/init ./clickhouse/init
 
 RUN pip install --no-cache-dir \
         "clickhouse-connect>=0.8.0" \

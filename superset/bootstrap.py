@@ -1,4 +1,4 @@
-"""Идемпотентно создать admin и зарегистрировать taxi ClickHouse в Superset."""
+"""Идемпотентная инициализация admin-пользователя и подключения ClickHouse в Superset."""
 
 from __future__ import annotations
 
@@ -7,18 +7,14 @@ from typing import Any
 from urllib.parse import quote_plus
 
 from superset.app import create_app
-from superset.extensions import db
-from superset.models.core import Database
 
 
 def ensure_admin(app: Any) -> None:
-    """Создать заданного admin-пользователя, если его ещё нет."""
+    """Создать admin-пользователя из env, если его ещё нет."""
 
-    appbuilder = app.appbuilder
-    security_manager = appbuilder.sm
+    security_manager = app.appbuilder.sm
     username = os.environ["SUPERSET_ADMIN_USER"]
-    user = security_manager.find_user(username=username)
-    if user is not None:
+    if security_manager.find_user(username=username) is not None:
         return
 
     role = security_manager.find_role("Admin")
@@ -37,7 +33,7 @@ def ensure_admin(app: Any) -> None:
 
 
 def clickhouse_uri() -> str:
-    """Собрать URI clickhouse-connect с безопасным экранированием credentials."""
+    """Собрать SQLAlchemy URI диалекта ``clickhouse-connect`` (``clickhousedb://``)."""
 
     username = quote_plus(os.environ.get("CLICKHOUSE_USER", "default"))
     password = os.environ.get("CLICKHOUSE_PASSWORD", "")
@@ -49,7 +45,10 @@ def clickhouse_uri() -> str:
 
 
 def ensure_clickhouse_database() -> None:
-    """Создать или обновить подключение ClickHouse в metadata database."""
+    """Создать или обновить подключение ClickHouse в metadata DB."""
+
+    from superset.extensions import db
+    from superset.models.core import Database
 
     name = os.environ.get("SUPERSET_CLICKHOUSE_NAME", "Taxi ClickHouse")
     database = db.session.query(Database).filter_by(database_name=name).one_or_none()
@@ -59,12 +58,12 @@ def ensure_clickhouse_database() -> None:
     database.sqlalchemy_uri = clickhouse_uri()
     database.expose_in_sqllab = True
     database.allow_ctas = True
-    database.allow_run_async = True
+    database.allow_run_async = False
     db.session.commit()
 
 
 def main() -> None:
-    """Выполнить bootstrap под контекстом приложения Superset."""
+    """Выполнить bootstrap внутри app context Superset."""
 
     app = create_app()
     with app.app_context():

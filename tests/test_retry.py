@@ -1,3 +1,6 @@
+import threading
+import time
+
 import pytest
 
 from generator.retry import RetryError, RetryPolicy
@@ -43,3 +46,21 @@ def test_retry_backoff_is_capped() -> None:
         policy.execute(lambda: (_ for _ in ()).throw(ConnectionError("failure")))
 
     assert delays == [1.0, 2.0, 2.0]
+
+
+def test_retry_interrupts_backoff_on_stop_event() -> None:
+    stop_event = threading.Event()
+    stop_event.set()
+    policy = RetryPolicy(
+        5,
+        base_delay=30.0,
+        max_delay=30.0,
+        jitter=0.0,
+        stop_event=stop_event,
+    )
+    started = time.monotonic()
+
+    with pytest.raises(RetryError, match="прерван"):
+        policy.execute(lambda: (_ for _ in ()).throw(ConnectionError("down")))
+
+    assert time.monotonic() - started < 1.0

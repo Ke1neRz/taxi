@@ -1,8 +1,10 @@
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from generator.config import ClickHouseSettings
-from generator.models import GeoPoint, Trip, User
+from generator.models import GeoPoint, Trip, User, Weather
 from generator.repository.clickhouse import ClickHouseRepository
 from generator.repository.in_memory import InMemoryRepository
 
@@ -49,16 +51,17 @@ def test_in_memory_repository_upserts_users_and_inserts_trip_batch() -> None:
     repository = InMemoryRepository()
     repository.ensure_schema()
     repository.upsert_users([_user(1), _user(2)])
-    repository.insert_trips([_trip(1, user_id=1, taxist_id=2)])
+    repository.insert_trips([_trip(5, user_id=1, taxist_id=2)])
 
     assert len(repository.users) == 2
     assert repository.users[0].id == 1
     assert len(repository.trips) == 1
     assert repository.max_timestamp() == repository.trips[0].datetime_start
+    assert repository.max_trip_id() == 5
     assert repository.trips[0].taxist_id == 2
 
 
-def test_clickhouse_repository_creates_four_materialized_views() -> None:
+def test_clickhouse_repository_loads_schema_from_single_sql_init_file() -> None:
     client = MagicMock()
 
     with patch(
@@ -75,9 +78,40 @@ def test_clickhouse_repository_creates_four_materialized_views() -> None:
         "trips_by_weather",
         "trips_by_tarif",
     ):
-        assert any(f"{table_name}" in command for command in commands)
+        assert any(table_name in command for command in commands)
         assert any("MATERIALIZED VIEW" in command for command in commands)
     assert sum("AggregatingMergeTree" in command for command in commands) == 4
+    assert sum("ReplacingMergeTree" in command for command in commands) == 6
+    weekday_mv = next(cmd for cmd in commands if "trips_by_weekday_mv" in cmd)
+    assert "toDayOfWeek(datetime_start)" in weekday_mv
+    assert "toDayOfWeek(datetime_start, 1)" not in weekday_mv
+    hour_tbl = next(
+        cmd for cmd in commands if "CREATE TABLE IF NOT EXISTS taxi.trips_by_hour" in cmd
+    )
+    assert "ORDER BY (hour_start, part_of_day)" in hour_tbl
+
+
+def test_clickhouse_repository_validates_database_identifier() -> None:
+    with pytest.raises(ValueError, match="Недопустимое имя базы данных"):
+        ClickHouseRepository(ClickHouseSettings(database="taxi; DROP TABLE trips"))
+
+
+def test_clickhouse_repository_inserts_only_missing_reference_rows_without_mutations() -> None:
+    client = MagicMock()
+    client.query.return_value.result_rows = [(1,)]
+
+    with patch(
+        "generator.repository.clickhouse.clickhouse_connect.get_client",
+        return_value=client,
+    ):
+        repository = ClickHouseRepository(ClickHouseSettings(database="taxi"))
+        repository.upsert_weathers([Weather(1, "ясно"), Weather(2, "дождь")])
+
+    # Никаких синхронных ALTER TABLE ... DELETE мутаций
+    client.command.assert_not_called()
+    table_name, rows = client.insert.call_args.args
+    assert table_name == "taxi.weather"
+    assert rows == [(2, "дождь")]
 
 
 def test_clickhouse_repository_inserts_trip_batch_once() -> None:
@@ -91,6 +125,19 @@ def test_clickhouse_repository_inserts_trip_batch_once() -> None:
         repository.insert_trips([_trip(1, user_id=1, taxist_id=2)])
 
     client.insert.assert_called_once()
-    table_name, rows, = client.insert.call_args.args
+    table_name, rows = client.insert.call_args.args
     assert table_name == "taxi.trips"
     assert len(rows) == 1
+
+
+def test_clickhouse_max_timestamp_handles_empty_table() -> None:
+    client = MagicMock()
+    client.query.return_value.result_rows = [(None,)]
+
+    with patch(
+        "generator.repository.clickhouse.clickhouse_connect.get_client",
+        return_value=client,
+    ):
+        repository = ClickHouseRepository(ClickHouseSettings(database="taxi"))
+        assert repository.max_timestamp() is None
+        assert "maxOrNull(datetime_start)" in client.query.call_args.args[0]

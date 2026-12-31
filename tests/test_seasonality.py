@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 from generator.generation.seasonality import (
     demand_factor,
     diurnal_demand_factor,
+    seasonal_step_seconds,
     trend_factor,
     weekly_demand_factor,
 )
@@ -35,3 +36,17 @@ def test_combined_demand_is_positive() -> None:
     origin = _dt(0)
 
     assert demand_factor(_dt(10, 8), origin) > 0.0
+
+
+def test_seasonal_step_is_shorter_at_peak_and_later_in_year() -> None:
+    origin = datetime(2026, 1, 1, 0, tzinfo=UTC)
+    night = datetime(2026, 3, 2, 3, tzinfo=UTC)
+    peak_early = datetime(2026, 3, 2, 18, tzinfo=UTC)
+    peak_late = datetime(2026, 11, 2, 18, tzinfo=UTC)
+
+    assert seasonal_step_seconds(peak_early, origin, 180.0) < seasonal_step_seconds(
+        night, origin, 180.0
+    )
+    assert seasonal_step_seconds(peak_late, origin, 180.0) < seasonal_step_seconds(
+        peak_early, origin, 180.0
+    )
