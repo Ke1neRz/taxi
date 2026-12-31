@@ -1,6 +1,8 @@
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from generator.config import ClickHouseSettings
 from generator.models import GeoPoint, Trip, User, Weather
 from generator.repository.clickhouse import ClickHouseRepository
@@ -59,7 +61,7 @@ def test_in_memory_repository_upserts_users_and_inserts_trip_batch() -> None:
     assert repository.trips[0].taxist_id == 2
 
 
-def test_clickhouse_repository_creates_four_materialized_views() -> None:
+def test_clickhouse_repository_loads_schema_from_single_sql_init_file() -> None:
     client = MagicMock()
 
     with patch(
@@ -79,13 +81,24 @@ def test_clickhouse_repository_creates_four_materialized_views() -> None:
         assert any(table_name in command for command in commands)
         assert any("MATERIALIZED VIEW" in command for command in commands)
     assert sum("AggregatingMergeTree" in command for command in commands) == 4
+    assert sum("ReplacingMergeTree" in command for command in commands) == 6
     weekday_mv = next(cmd for cmd in commands if "trips_by_weekday_mv" in cmd)
     assert "toDayOfWeek(datetime_start)" in weekday_mv
     assert "toDayOfWeek(datetime_start, 1)" not in weekday_mv
+    hour_tbl = next(
+        cmd for cmd in commands if "CREATE TABLE IF NOT EXISTS taxi.trips_by_hour" in cmd
+    )
+    assert "ORDER BY (hour_start, part_of_day)" in hour_tbl
 
 
-def test_clickhouse_repository_replaces_reference_rows_idempotently() -> None:
+def test_clickhouse_repository_validates_database_identifier() -> None:
+    with pytest.raises(ValueError, match="Недопустимое имя базы данных"):
+        ClickHouseRepository(ClickHouseSettings(database="taxi; DROP TABLE trips"))
+
+
+def test_clickhouse_repository_inserts_only_missing_reference_rows_without_mutations() -> None:
     client = MagicMock()
+    client.query.return_value.result_rows = [(1,)]
 
     with patch(
         "generator.repository.clickhouse.clickhouse_connect.get_client",
@@ -94,12 +107,11 @@ def test_clickhouse_repository_replaces_reference_rows_idempotently() -> None:
         repository = ClickHouseRepository(ClickHouseSettings(database="taxi"))
         repository.upsert_weathers([Weather(1, "ясно"), Weather(2, "дождь")])
 
-    delete_cmd = client.command.call_args.args[0]
-    assert "ALTER TABLE taxi.weather DELETE WHERE id IN (1, 2)" in delete_cmd
-    assert "mutations_sync = 1" in delete_cmd
+    # Никаких синхронных ALTER TABLE ... DELETE мутаций
+    client.command.assert_not_called()
     table_name, rows = client.insert.call_args.args
     assert table_name == "taxi.weather"
-    assert rows == [(1, "ясно"), (2, "дождь")]
+    assert rows == [(2, "дождь")]
 
 
 def test_clickhouse_repository_inserts_trip_batch_once() -> None:

@@ -35,7 +35,7 @@ def test_trip_batch_contains_human_readable_metrics_and_links() -> None:
     assert all(trip.user_id in {user.id for user in generator.users} for trip in batch)
     assert all(trip.taxist_id in driver_ids for trip in batch)
     assert all(3.0 <= trip.distance_km <= 33.1 for trip in batch)
-    assert all(trip.cost > 0.0 for trip in batch)
+    assert all(150.0 <= trip.cost <= 1500.0 for trip in batch)
     assert all(0 < trip.travel_time_seconds < 7200 for trip in batch)
     assert all(1 <= trip.rating <= 5 for trip in batch)
     assert all(not trip.is_anomaly for trip in batch)
@@ -70,6 +70,26 @@ def test_long_trip_anomaly_increases_duration() -> None:
 
     assert anomalous_trip.is_anomaly is True
     assert anomalous_trip.travel_time_seconds > normal_trip.travel_time_seconds
+
+
+def test_price_spike_anomaly_increases_cost_within_2000_rub_cap() -> None:
+    class FixedPriceSpikePolicy:
+        strength = 2.5
+
+        def decide(self) -> AnomalyKind:
+            return AnomalyKind.PRICE_SPIKE
+
+    normal = _generator(AnomalyPolicy(0.0, 2.5, random.Random(12)), seed=12)
+    anomalous = _generator(FixedPriceSpikePolicy(), seed=12)  # type: ignore[arg-type]
+    at = datetime(2026, 1, 5, 18, tzinfo=UTC)
+
+    normal_batch = normal.generate_batch(at, 40)
+    anomalous_batch = anomalous.generate_batch(at, 40)
+
+    assert all(150.0 <= trip.cost <= 2000.0 for trip in anomalous_batch)
+    assert all(
+        anom.cost > norm.cost for norm, anom in zip(normal_batch, anomalous_batch, strict=True)
+    )
 
 
 def test_seasonal_batch_produces_more_events_at_evening_peak_than_at_night() -> None:

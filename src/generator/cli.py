@@ -8,6 +8,7 @@ import random
 import signal
 import threading
 from collections.abc import Sequence
+from datetime import UTC, datetime
 
 from generator.config import get_settings
 from generator.control import ControlServer, GeneratorStatus
@@ -21,8 +22,6 @@ from generator.service.generator import build_service
 
 
 def _setup_logging(level: str) -> None:
-    """Настроить единый формат логов генератора."""
-
     logging.basicConfig(
         level=getattr(logging, level.upper(), logging.INFO),
         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
@@ -30,8 +29,6 @@ def _setup_logging(level: str) -> None:
 
 
 def _install_signal_handlers(stop_event: threading.Event) -> None:
-    """Преобразовать SIGINT и SIGTERM в событие graceful shutdown."""
-
     def handler(signum: int, frame: object) -> None:
         del signum, frame
         stop_event.set()
@@ -61,6 +58,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     g = settings.generator
     _setup_logging(g.log_level)
 
+    now = datetime.now(UTC)
+    origin = g.resolve_backfill_start(now)
+    horizon_days = g.trend_horizon_days(now)
+
     rng = random.Random(g.seed)
     catalog = TaxiCatalog(
         g.city_list,
@@ -74,8 +75,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         catalog=catalog,
         seed=g.seed,
         anomaly_policy=anomaly_policy,
-        origin=g.backfill_start_dt,
+        origin=origin,
         rng=rng,
+        trend_horizon_days=horizon_days,
     )
     stop_event = threading.Event()
     status = GeneratorStatus(g.batch_size, g.interval_seconds)

@@ -3,12 +3,13 @@
 Собирает адаптивную раскладку v2 из созданных чартов, привязывает чарты к
 дашборду и настраивает два интерактивных native-фильтра:
 - «Период поездок» (``filter_time`` по ``datetime_start``)
-- «Тариф» (``filter_select`` по ``tarif_name``)
+- «Тариф» (``filter_select`` по ``tarif_name``, включая таблицу Топ-10 водителей)
 """
 
 from __future__ import annotations
 
 import json
+import os
 from typing import Any
 
 from provision_dashboard import ProvisionedResources, provision_datasets_and_charts
@@ -50,16 +51,16 @@ ROW_SPECS: tuple[tuple[str, list[tuple[str, int, int]]], ...] = (
     (
         "ROW-MV",
         [
-            ("HOURLY-MV", 4, 46),
-            ("TARIFF-MV", 4, 46),
-            ("WEEKDAY-MV", 4, 46),
+            ("HOURLY-MV", 6, 48),
+            ("WEEKDAY-MV", 6, 48),
         ],
     ),
     (
         "ROW-CATEGORIES",
         [
-            ("WEATHER-PIE", 6, 46),
-            ("ANOMALIES-WEATHER", 6, 46),
+            ("TARIFF-MV", 4, 46),
+            ("WEATHER-PIE", 4, 46),
+            ("ANOMALIES-WEATHER", 4, 46),
         ],
     ),
     (
@@ -131,7 +132,7 @@ def build_layout(charts: dict[str, int]) -> dict[str, Any]:
 
 
 def build_native_filters(resources: ProvisionedResources) -> list[dict[str, Any]]:
-    """Настроить интерактивные фильтры времени и тарифа для чартов фактов."""
+    """Настроить интерактивные фильтры времени и тарифа для всех fact-чартов."""
 
     charts = resources.charts
     mv_excluded = [charts["HOURLY-MV"], charts["TARIFF-MV"], charts["WEEKDAY-MV"]]
@@ -176,15 +177,13 @@ def build_native_filters(resources: ProvisionedResources) -> list[dict[str, Any]
         "filterType": "filter_select",
         "targets": [
             {"datasetId": resources.trips_dataset_id, "column": {"name": "tarif_name"}},
+            {"datasetId": resources.enriched_dataset_id, "column": {"name": "tarif_name"}},
         ],
         "defaultDataMask": {"extraFormData": {}, "filterState": {}, "ownState": {}},
         "cascadeParentIds": [],
         "type": "NATIVE_FILTER",
-        "scope": {
-            "rootPath": ["ROOT_ID"],
-            "excluded": [*mv_excluded, charts[TOP_DRIVERS_KEY]],
-        },
-        "chartsInScope": [charts[key] for key in FACT_CHART_KEYS],
+        "scope": {"rootPath": ["ROOT_ID"], "excluded": mv_excluded},
+        "chartsInScope": fact_scope,
         "tabsInScope": [],
         "description": "Фильтр по категории тарифа (economy / comfort / business)",
     }
@@ -258,8 +257,9 @@ def main() -> None:
     client.login()
     resources = provision_datasets_and_charts(client)
     dashboard_id = ensure_dashboard(client, resources)
+    public_port = os.environ.get("SUPERSET_PORT", "8088")
     print(
-        f"[dashboard] ready: http://localhost:8088/superset/dashboard/{dashboard_id}/ "
+        f"[dashboard] ready: http://localhost:{public_port}/superset/dashboard/{dashboard_id}/ "
         f"({len(resources.charts)} charts)"
     )
 

@@ -1,13 +1,10 @@
 """Сервисный цикл генерации: сезонный бэкфилл + realtime-дополнение.
 
 Две фазы:
-- ``backfill`` — заполняет историческое окно от ``backfill_start`` до текущего
-  момента с сезонной плотностью событий и трендом, возобновляясь с последнего
-  таймстемпа в БД без дублей.
-- ``realtime`` — записывает сезонные пачки поездок с заданным интервалом.
-
-Сервис зависит только от абстракций (``Repository``, ``TripBatchGenerator``,
-``RetryPolicy``, ``GeneratorStatus``), не зная деталей конкретной БД.
+- ``backfill`` — заполняет историческое окно (по умолчанию последние 14 дней)
+  с сезонной плотностью событий и трендом, возобновляясь без дублей.
+- ``realtime`` — записывает пачки поездок с интервалом ``interval_seconds`` и
+  размером ``batch_size``, управляемыми на лету через ``GeneratorStatus`` / ``POST /rate``.
 """
 
 from __future__ import annotations
@@ -22,7 +19,7 @@ from generator.config import Settings
 from generator.control import GeneratorStatus
 from generator.generation.seasonality import seasonal_step_seconds
 from generator.generation.trips import TripBatchGenerator
-from generator.models import DimDate, DimTime, Trip
+from generator.models import DimDate, Trip
 from generator.repository.base import Repository
 from generator.retry import RetryError, RetryPolicy
 
@@ -50,7 +47,7 @@ class GeneratorService:
         status: GeneratorStatus | None = None,
         clock: Clock = utc_now,
         monotonic: Callable[[], float] = time.monotonic,
-        sleep: Callable[[float], None] = time.sleep,
+        sleep: Callable[[float], None] | None = None,
     ) -> None:
         self._settings = settings
         self._batch_generator = batch_generator
@@ -60,9 +57,16 @@ class GeneratorService:
         self._status = status
         self._clock = clock
         self._monotonic = monotonic
-        self._sleep = sleep
+        self._sleep_fn = sleep
         self._seen_date_ids: set[int] = set()
-        self._seen_time_ids: set[int] = set()
+
+    def _sleep(self, seconds: float) -> None:
+        if seconds <= 0.0:
+            return
+        if self._sleep_fn is not None:
+            self._sleep_fn(seconds)
+        else:
+            self._stop_event.wait(seconds)
 
     def run(self) -> None:
         """Выполнить инициализацию, сезонный бэкфилл и realtime-поток."""
@@ -96,14 +100,19 @@ class GeneratorService:
     def _backfill(self) -> None:
         g = self._settings.generator
         now = self._clock()
+        backfill_start = g.resolve_backfill_start(now)
+        horizon_days = g.trend_horizon_days(now)
+
         last = self._retry.execute(self._repository.max_timestamp)
-        if last is not None and last >= g.backfill_start_dt:
-            first_step = seasonal_step_seconds(last, g.backfill_start_dt, g.backfill_step_seconds)
+        if last is not None and last >= backfill_start:
+            first_step = seasonal_step_seconds(
+                last, backfill_start, g.backfill_step_seconds, horizon_days
+            )
             next_ts = last + timedelta(seconds=first_step)
         else:
-            next_ts = g.backfill_start_dt
+            next_ts = backfill_start
 
-        total_seconds = max(0.0, (now - g.backfill_start_dt).total_seconds())
+        total_seconds = max(0.0, (now - backfill_start).total_seconds())
         produced = 0
         self._update_status("backfill", next_ts, 0.0 if total_seconds else 100.0)
 
@@ -121,7 +130,7 @@ class GeneratorService:
             progress = (
                 100.0
                 if total_seconds == 0.0
-                else (next_ts - g.backfill_start_dt).total_seconds() / total_seconds * 100.0
+                else (next_ts - backfill_start).total_seconds() / total_seconds * 100.0
             )
             self._update_status("backfill", batch[-1].datetime_start, progress)
             if produced % max(1, batch_size * 10) < len(batch):
@@ -136,32 +145,25 @@ class GeneratorService:
 
     def _run_realtime(self) -> None:
         g = self._settings.generator
-        last = self._retry.execute(self._repository.max_timestamp)
-        next_ts = last + timedelta(seconds=g.realtime_step_seconds) if last else self._clock()
-        self._update_status("realtime", next_ts, 100.0)
+        if self._status is not None:
+            self._status.set_phase_batch_size(g.realtime_batch_size)
+        self._update_status("realtime", self._clock(), 100.0)
 
         while not self._stop_event.is_set():
             if not self._wait_until_active():
                 break
-            now = self._clock()
-            if next_ts > now:
-                interval = self._runtime_values()[1]
-                self._sleep(min(max(interval, 0.05), (next_ts - now).total_seconds()))
-                continue
             started = self._monotonic()
-            batch = self._batch_generator.generate_realtime_batch(
-                next_ts, g.realtime_step_seconds, g.realtime_batch_size
-            )
+            rt_batch_size, interval = self._runtime_values()
+            window = max(0.1, interval if interval > 0.0 else g.realtime_step_seconds)
+            now = self._clock()
+            batch = self._batch_generator.generate_realtime_batch(now, window, rt_batch_size)
             self._store(batch)
-            next_ts += timedelta(seconds=g.realtime_step_seconds)
             self._update_status("realtime", batch[-1].datetime_start, 100.0)
 
             elapsed = self._monotonic() - started
-            interval = self._runtime_values()[1]
-            remaining = max(0.0, interval - elapsed)
-            until_next = (next_ts - self._clock()).total_seconds()
-            if remaining > 0.0 and until_next > 0.0 and not self._stop_event.is_set():
-                self._sleep(min(remaining, until_next))
+            sleep_for = max(0.0, interval - elapsed)
+            if sleep_for > 0.0 and not self._stop_event.is_set():
+                self._sleep(sleep_for)
 
     def _wait_until_active(self) -> bool:
         while (
@@ -175,7 +177,7 @@ class GeneratorService:
     def _runtime_values(self) -> tuple[int, float]:
         if self._status is None:
             return (
-                self._settings.generator.batch_size,
+                self._settings.generator.realtime_batch_size,
                 self._settings.generator.interval_seconds,
             )
         return self._status.batch_size, self._status.interval_seconds
@@ -199,30 +201,28 @@ class GeneratorService:
         self._retry.execute(
             lambda: self._repository.upsert_weathers(self._batch_generator.weathers)
         )
+        # Предзагрузка всех 1 440 минут суток один раз при старте без инкрементальных мутаций.
+        all_times = self._batch_generator.all_time_dimensions()
+        self._retry.execute(lambda: self._repository.upsert_times(all_times))
         logger.info(
-            "Справочники загружены: users=%d, taxists=%d, tarifs=%d, weather=%d.",
+            "Справочники загружены: users=%d, taxists=%d, tarifs=%d, weather=%d, dim_time=%d.",
             len(self._batch_generator.users),
             len(self._batch_generator.taxists),
             len(self._batch_generator.tarifs),
             len(self._batch_generator.weathers),
+            len(all_times),
         )
 
     def _store(self, batch: list[Trip]) -> None:
         new_dates: dict[int, DimDate] = {}
-        new_times: dict[int, DimTime] = {}
         for trip in batch:
             for ts in (trip.datetime_start, trip.datetime_end):
-                dim_date, dim_time = self._batch_generator.dimensions_for(ts)
+                dim_date, _ = self._batch_generator.dimensions_for(ts)
                 if dim_date.id not in self._seen_date_ids:
                     new_dates[dim_date.id] = dim_date
-                if dim_time.id not in self._seen_time_ids:
-                    new_times[dim_time.id] = dim_time
         if new_dates:
             self._retry.execute(lambda: self._repository.upsert_dates(list(new_dates.values())))
             self._seen_date_ids.update(new_dates)
-        if new_times:
-            self._retry.execute(lambda: self._repository.upsert_times(list(new_times.values())))
-            self._seen_time_ids.update(new_times)
         self._retry.execute(lambda: self._repository.insert_trips(batch))
 
     def _produce_and_store_batch(self) -> None:
@@ -251,13 +251,14 @@ def build_service(
     status: GeneratorStatus | None = None,
     monotonic: Callable[[], float] = time.monotonic,
 ) -> GeneratorService:
-    """Собрать сервис и ``RetryPolicy`` из настроек приложения."""
+    """Собрать сервис и прерываемую ``RetryPolicy`` из настроек приложения."""
 
     retry = RetryPolicy(
         max_attempts=settings.generator.retry_max_attempts,
         base_delay=settings.generator.retry_base_delay_seconds,
         max_delay=settings.generator.retry_max_delay_seconds,
         backoff_factor=settings.generator.retry_backoff_factor,
+        stop_event=stop_event,
     )
     return GeneratorService(
         settings=settings,

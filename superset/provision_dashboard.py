@@ -1,10 +1,4 @@
-"""Идемпотентный провижининг датасетов и чартов Taxi в Apache Superset.
-
-Создаёт physical dataset ``trips``, виртуальный dataset со справочником
-водителей (``taxi_trips_enriched``) и 3 виртуальных dataset поверх
-Materialized Views (``trips_by_tarif``, ``trips_by_weekday``, ``trips_by_hour``),
-затем создаёт 12 визуализаций (KPI, временные ряды, категории, Top-10 и MV).
-"""
+"""Идемпотентный провижининг датасетов и чартов Taxi в Apache Superset."""
 
 from __future__ import annotations
 
@@ -24,8 +18,6 @@ def simple_metric(
     label: str,
     column_type: str = "BIGINT",
 ) -> dict[str, Any]:
-    """Сформировать описание простой агрегирующей метрики Superset."""
-
     return {
         "expressionType": "SIMPLE",
         "column": {"column_name": column, "type": column_type},
@@ -35,8 +27,6 @@ def simple_metric(
 
 
 def sql_metric(expression: str, label: str) -> dict[str, str]:
-    """Сформировать SQL-метрику для вычисляемых выражений."""
-
     return {
         "expressionType": "SQL",
         "sqlExpression": expression,
@@ -63,7 +53,15 @@ def mv_sql_definitions(database: str = CLICKHOUSE_DATABASE) -> dict[str, str]:
             f"FROM {database}.trips_by_tarif GROUP BY tarif"
         ),
         "taxi_trips_by_weekday": (
-            "SELECT day_of_week, part_of_week, countMerge(count_trip) AS trip_count, "
+            "SELECT multiIf("
+            "day_of_week = 'понедельник', '1. Пн', "
+            "day_of_week = 'вторник', '2. Вт', "
+            "day_of_week = 'среда', '3. Ср', "
+            "day_of_week = 'четверг', '4. Чт', "
+            "day_of_week = 'пятница', '5. Пт', "
+            "day_of_week = 'суббота', '6. Сб', "
+            "'7. Вс') AS weekday_label, "
+            "day_of_week, part_of_week, countMerge(count_trip) AS trip_count, "
             "round(avgMerge(average_cost), 2) AS avg_cost "
             f"FROM {database}.trips_by_weekday GROUP BY day_of_week, part_of_week"
         ),
@@ -296,7 +294,8 @@ def provision_datasets_and_charts(
                 "viz_type": "dist_bar",
                 "time_range": "No filter",
                 "metrics": [simple_metric("trip_count", "SUM", "Поездки")],
-                "groupby": ["day_of_week"],
+                "groupby": ["weekday_label"],
+                "order_bars": True,
                 "adhoc_filters": [],
                 "row_limit": 20,
             },
@@ -311,7 +310,7 @@ def provision_datasets_and_charts(
                 "query_mode": "aggregate",
                 "time_range": "Last 30 days",
                 "granularity_sqla": "datetime_start",
-                "groupby": ["driver_name", "car_model"],
+                "groupby": ["taxist_id", "driver_name", "car_model"],
                 "metrics": [
                     simple_metric("id", "COUNT", "Количество поездок"),
                     simple_metric("cost", "AVG", "Средний чек, ₽", "FLOAT"),

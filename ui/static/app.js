@@ -180,10 +180,14 @@ async function loadStatus() {
 
 async function toggleGenerator() {
   const endpoint = genState === 'paused' ? '/api/control/start' : '/api/control/stop';
-  const r = await fetch(endpoint, { method: 'POST' });
-  const data = await r.json();
-  $('ctrlMsg').textContent = r.ok ? `Статус: ${data.status}` : (data.detail || 'ошибка');
-  loadStatus();
+  try {
+    const r = await fetch(endpoint, { method: 'POST' });
+    const data = await r.json();
+    $('ctrlMsg').textContent = r.ok ? `Статус: ${data.status}` : (data.detail || 'ошибка');
+    loadStatus();
+  } catch (e) {
+    $('ctrlMsg').textContent = 'Ошибка соединения с контроллером генератора';
+  }
 }
 
 async function applyRate() {
@@ -191,14 +195,18 @@ async function applyRate() {
   if ($('inBatch').value) payload.batch_size = parseInt($('inBatch').value, 10);
   if ($('inInterval').value) payload.interval_seconds = parseFloat($('inInterval').value);
   if (!Object.keys(payload).length) { $('ctrlMsg').textContent = 'Укажите batch_size или interval'; return; }
-  const r = await fetch('/api/control', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  const data = await r.json();
-  $('ctrlMsg').textContent = r.ok ? `Обновлено: batch=${data.batch_size}, interval=${data.interval_seconds}с` : (data.detail || 'ошибка');
-  loadStatus();
+  try {
+    const r = await fetch('/api/control', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await r.json();
+    $('ctrlMsg').textContent = r.ok ? `Обновлено: batch=${data.batch_size}, interval=${data.interval_seconds}с` : (data.detail || 'ошибка');
+    loadStatus();
+  } catch (e) {
+    $('ctrlMsg').textContent = 'Ошибка отправки параметров темпа';
+  }
 }
 
 function getAgg() {
@@ -240,8 +248,8 @@ async function loadData() {
     if ($('fTarif').value) params.set('tarif', $('fTarif').value);
     if ($('fWeather').value) params.set('weather', $('fWeather').value);
     if ($('fAnomaly').value) params.set('is_anomaly', $('fAnomaly').value);
-    if ($('fFromDate').value) params.set('from_ts', $('fFromDate').value + ' 00:00:00');
-    if ($('fToDate').value) params.set('to_ts', $('fToDate').value + ' 23:59:59');
+    if ($('fFromDate').value) params.set('from_ts', $('fFromDate').value + ' 00:00:00.000');
+    if ($('fToDate').value) params.set('to_ts', $('fToDate').value + ' 23:59:59.999');
     const agg = getAgg();
     if (agg) params.set('agg', agg);
   }
@@ -290,9 +298,14 @@ async function init() {
     if (cfg.superset_url) $('supersetLink').href = cfg.superset_url;
     if (cfg.jupyter_url) $('jupyterLink').href = cfg.jupyter_url;
   } catch (e) {}
-  loadStatus();
-  loadOverview();
-  setInterval(loadStatus, 3000);
-  setInterval(loadOverview, 8000);
+  let pollMs = 3000;
+  try {
+    const s = await (await fetch('/api/status')).json();
+    if (s.poll_seconds && Number(s.poll_seconds) > 0) pollMs = Number(s.poll_seconds) * 1000;
+  } catch (e) {}
+  await loadStatus();
+  await loadOverview();
+  setInterval(loadStatus, pollMs);
+  setInterval(loadOverview, Math.max(pollMs * 2, 6000));
 }
 init();

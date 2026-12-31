@@ -5,7 +5,7 @@
 ``DriverSupplySampler``, ``RatingSampler``), применяет аномалии и корректно
 рассчитывает ``datetime_end`` вместе с ключами ``date_end_id`` / ``time_end_id``.
 
-``TripBatchGenerator`` формирует батчи для обычного запуска, сезонного бэкфилла
+``TripBatchGenerator`` формирует батчи для разового запуска, сезонного бэкфилла
 и realtime-потока с общим сидированным ``rng``.
 """
 
@@ -17,6 +17,8 @@ from datetime import datetime, timedelta
 from generator.generation.anomalies import AnomalyKind, AnomalyPolicy
 from generator.generation.catalog import TaxiCatalog
 from generator.generation.metrics import (
+    MAX_ANOMALY_TRIP_COST,
+    MIN_TRIP_COST,
     CostSampler,
     DriverSupplySampler,
     DurationSampler,
@@ -38,6 +40,7 @@ class TripGenerator:
         origin: datetime,
         rng: random.Random,
         *,
+        trend_horizon_days: float = 365.0,
         duration_sampler: MetricSampler | None = None,
         cost_sampler: MetricSampler | None = None,
         supply_sampler: MetricSampler | None = None,
@@ -46,6 +49,7 @@ class TripGenerator:
         self._catalog = catalog
         self._anomaly_policy = anomaly_policy
         self._origin = origin
+        self._trend_horizon_days = trend_horizon_days
         self._rng = rng
         self._duration: MetricSampler = duration_sampler or DurationSampler()
         self._cost: MetricSampler = cost_sampler or CostSampler()
@@ -63,7 +67,7 @@ class TripGenerator:
         weather = self._catalog.random_weather(rng)
 
         anomaly = self._anomaly_policy.decide()
-        demand = demand_factor(start, self._origin)
+        demand = demand_factor(start, self._origin, self._trend_horizon_days)
 
         ctx = TripContext(
             at=start,
@@ -129,7 +133,8 @@ class TripGenerator:
 
     def _apply_cost_anomaly(self, value: float, anomaly: AnomalyKind | None) -> float:
         if anomaly is AnomalyKind.PRICE_SPIKE:
-            return round(value * max(1.5, self._anomaly_policy.strength), 2)
+            spiked = value * max(1.5, self._anomaly_policy.strength)
+            return round(max(MIN_TRIP_COST, min(MAX_ANOMALY_TRIP_COST, spiked)), 2)
         return value
 
     def _apply_supply_anomaly(self, value: int, anomaly: AnomalyKind | None) -> int:
@@ -150,50 +155,44 @@ class TripBatchGenerator:
         *,
         rng: random.Random | None = None,
         start_trip_id: int = 1,
+        trend_horizon_days: float = 365.0,
     ) -> None:
         self._catalog = catalog
         self._origin = origin
+        self._trend_horizon_days = trend_horizon_days
         self._rng = rng if rng is not None else random.Random(seed)
         self._trip_generator = TripGenerator(
             catalog=catalog,
             anomaly_policy=anomaly_policy,
             origin=origin,
             rng=self._rng,
+            trend_horizon_days=trend_horizon_days,
         )
         self._next_trip_id = max(1, start_trip_id)
 
     def set_next_trip_id(self, next_id: int) -> None:
-        """Продолжить нумерацию поездок после перезапуска без конфликта ID."""
-
         self._next_trip_id = max(self._next_trip_id, next_id)
 
     @property
     def users(self) -> list[User]:
-        """Вернуть пассажиров для загрузки справочника."""
-
         return self._catalog.users()
 
     @property
     def taxists(self) -> list[Taxist]:
-        """Вернуть водителей для загрузки справочника."""
-
         return self._catalog.taxists()
 
     @property
     def tarifs(self) -> list[Tarif]:
-        """Вернуть тарифы для загрузки справочника."""
-
         return self._catalog.tarifs()
 
     @property
     def weathers(self) -> list[Weather]:
-        """Вернуть погоду для загрузки справочника."""
-
         return self._catalog.weathers()
 
-    def dimensions_for(self, at: datetime) -> tuple[DimDate, DimTime]:
-        """Вернуть измерения даты и времени для указанной метки."""
+    def all_time_dimensions(self) -> list[DimTime]:
+        return self._catalog.all_time_dimensions()
 
+    def dimensions_for(self, at: datetime) -> tuple[DimDate, DimTime]:
         return self._catalog.date_dimension(at), self._catalog.time_dimension(at)
 
     def _next_trip(self, start: datetime) -> Trip:
@@ -202,8 +201,6 @@ class TripBatchGenerator:
         return trip
 
     def generate_batch(self, at: datetime, size: int) -> list[Trip]:
-        """Создать батч поездок с шагом 1 секунда начиная от ``at``."""
-
         if size < 1:
             raise ValueError("размер batch должен быть положительным")
         return [self._next_trip(at + timedelta(seconds=index)) for index in range(size)]
@@ -211,8 +208,6 @@ class TripBatchGenerator:
     def generate_sequence(
         self, start: datetime, size: int, step_seconds: float
     ) -> list[Trip]:
-        """Создать последовательность поездок с фиксированным шагом времени."""
-
         if size < 1:
             raise ValueError("размер batch должен быть положительным")
         if step_seconds <= 0.0:
@@ -229,11 +224,7 @@ class TripBatchGenerator:
         max_size: int,
         base_step_seconds: float,
     ) -> tuple[list[Trip], datetime]:
-        """Сформировать батч исторического бэкфилла с сезонной плотностью событий.
-
-        В часы пик и более поздние месяцы (тренд) шаг между поездками меньше,
-        ночью и в выходные — больше. Возвращает пачку и следующую метку времени.
-        """
+        """Сформировать батч исторического бэкфилла с сезонной плотностью и трендом."""
 
         if max_size < 1:
             raise ValueError("размер batch должен быть положительным")
@@ -243,19 +234,25 @@ class TripBatchGenerator:
         cursor = start
         while cursor <= end and len(trips) < max_size:
             trips.append(self._next_trip(cursor))
-            step = seasonal_step_seconds(cursor, self._origin, base_step_seconds)
+            step = seasonal_step_seconds(
+                cursor, self._origin, base_step_seconds, self._trend_horizon_days
+            )
             cursor = cursor + timedelta(seconds=step)
         return trips, cursor
 
     def generate_realtime_batch(
-        self, at: datetime, step_seconds: float, max_size: int
+        self, at: datetime, window_seconds: float, max_size: int
     ) -> list[Trip]:
-        """Создать сезонную realtime-пачку (всегда >= 2 поездок) внутри временного шага."""
+        """Создать realtime-пачку (минимум 2 поездки при ``max_size >= 2``) в окне до ``at``."""
 
-        if max_size < 2:
-            raise ValueError("максимальный realtime batch должен быть не меньше двух")
-        if step_seconds <= 0.0:
-            raise ValueError("шаг времени должен быть положительным")
-        demand = demand_factor(at, self._origin)
+        if max_size < 1:
+            raise ValueError("размер realtime batch должен быть положительным")
+        if window_seconds <= 0.0:
+            raise ValueError("окно времени должно быть положительным")
+        if max_size == 1:
+            return [self._next_trip(at)]
+        demand = demand_factor(at, self._origin, self._trend_horizon_days)
         size = max(2, min(max_size, round(max_size * demand)))
-        return self.generate_sequence(at, size, step_seconds / size)
+        step = window_seconds / size
+        start = at - timedelta(seconds=step * (size - 1))
+        return self.generate_sequence(start, size, step)

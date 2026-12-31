@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS taxi.users (
     rating Float32,
     phone_number String,
     gender LowCardinality(String)
-) ENGINE = MergeTree
+) ENGINE = ReplacingMergeTree
 ORDER BY id;
 
 CREATE TABLE IF NOT EXISTS taxi.taxists (
@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS taxi.taxists (
     car_model String,
     car_number String,
     experience UInt16
-) ENGINE = MergeTree
+) ENGINE = ReplacingMergeTree
 ORDER BY id;
 
 CREATE TABLE IF NOT EXISTS taxi.tarifs (
@@ -31,13 +31,13 @@ CREATE TABLE IF NOT EXISTS taxi.tarifs (
     base_cost Float64,
     cost_per_km Float64,
     description String
-) ENGINE = MergeTree
+) ENGINE = ReplacingMergeTree
 ORDER BY id;
 
 CREATE TABLE IF NOT EXISTS taxi.weather (
     id UInt64,
     weather LowCardinality(String)
-) ENGINE = MergeTree
+) ENGINE = ReplacingMergeTree
 ORDER BY id;
 
 CREATE TABLE IF NOT EXISTS taxi.dim_date (
@@ -49,7 +49,7 @@ CREATE TABLE IF NOT EXISTS taxi.dim_date (
     day_of_week LowCardinality(String),
     week UInt8,
     quarter UInt8
-) ENGINE = MergeTree
+) ENGINE = ReplacingMergeTree
 ORDER BY id;
 
 CREATE TABLE IF NOT EXISTS taxi.dim_time (
@@ -57,7 +57,7 @@ CREATE TABLE IF NOT EXISTS taxi.dim_time (
     hour UInt8,
     minute UInt8,
     part_of_day LowCardinality(String)
-) ENGINE = MergeTree
+) ENGINE = ReplacingMergeTree
 ORDER BY id;
 
 CREATE TABLE IF NOT EXISTS taxi.trips (
@@ -99,7 +99,7 @@ CREATE TABLE IF NOT EXISTS taxi.trips_by_hour (
     avg_count_taxist AggregateFunction(avg, UInt32),
     average_cost AggregateFunction(avg, Float64)
 ) ENGINE = AggregatingMergeTree
-ORDER BY hour_start;
+ORDER BY (hour_start, part_of_day);
 
 CREATE TABLE IF NOT EXISTS taxi.trips_by_weekday (
     day_of_week LowCardinality(String),
@@ -108,7 +108,7 @@ CREATE TABLE IF NOT EXISTS taxi.trips_by_weekday (
     avg_travel_time AggregateFunction(avg, UInt32),
     average_cost AggregateFunction(avg, Float64)
 ) ENGINE = AggregatingMergeTree
-ORDER BY day_of_week;
+ORDER BY (day_of_week, part_of_week);
 
 CREATE TABLE IF NOT EXISTS taxi.trips_by_weather (
     weather LowCardinality(String),

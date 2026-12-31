@@ -81,20 +81,20 @@ flowchart TB
 
 ### Временная динамика и отказоустойчивость
 
-- **Суточная сезонность:** утренний пик (~08:00), вечерний пик (~18:00) и ночной спад (00:00–05:00) влияют одновременно на **плотность событий** (через `seasonal_step_seconds` в backfill и размер батча в realtime) и на **метрики** (пробки, surge цены, число водителей).
-- **Недельная сезонность и тренд:** будни нагружены сильнее выходных; линейный тренд от `GENERATOR_BACKFILL_START` обеспечивает плавный рост спроса в течение года.
+- **Суточная сезонность:** утренний пик (~08:00), вечерний пик (~18:00) и ночной спад (00:00–05:00) влияют одновременно на **плотность событий** (через `seasonal_step_seconds` в 14-дневном backfill и размер батча в realtime с сопоставимой плотностью) и на **метрики** (пробки, surge цены, число водителей).
+- **Недельная сезонность и тренд:** будни нагружены сильнее выходных; линейный тренд в окне `GENERATOR_BACKFILL_DAYS` обеспечивает плавный рост спроса.
 - **Аномалии:** 4 типа выбросов (`long_trip`, `price_spike`, `traffic_jam`, `driver_shortage`) с флагом `is_anomaly`.
-- **Надёжность:** все операции записи обёрнуты в `RetryPolicy` (экспоненциальный backoff + jitter); справочники перезаписываются идемпотентно без дублирования при перезапусках; ID поездок продолжаются с `maxOrNull(id) + 1`.
+- **Надёжность:** все операции записи обёрнуты в прерываемую `RetryPolicy` (экспоненциальный backoff + jitter + `stop_event.wait`); справочники работают на `ReplacingMergeTree` со вставкой только отсутствующих ID (без синхронных `ALTER TABLE ... DELETE` мутаций), `dim_time` (1 440 минут) предзагружается один раз при старте; ID поездок продолжаются с `maxOrNull(id) + 1`.
 
 ---
 
 ## 3. Схема ClickHouse и Materialized Views
 
-Схема создаётся автоматически при первом старте контейнера ClickHouse из `clickhouse/init/01_schema.sql`:
+Схема создаётся автоматически при первом старте контейнера ClickHouse из `clickhouse/init/01_schema.sql`. **Зерно таблицы фактов `taxi.trips` — одна строка соответствует одной завершённой поездке.**
 
 - **Таблица фактов `taxi.trips`** (`ENGINE = MergeTree`, `PARTITION BY toYYYYMM(datetime_start)`, `ORDER BY (datetime_start, id)`): хранит координаты отправления/назначения (`start_*`, `end_*`), `distance_km`, `cost`, `rating`, `travel_time_seconds`, `taxist_count`, `is_anomaly`, `tarif_name`, `weather_category` и внешние ключи на все справочники.
-- **Справочники (`MergeTree ORDER BY id`):** `users`, `taxists` (водители), `tarifs`, `weather`, `dim_date`, `dim_time`.
-- **4 real-time витрины (`AggregatingMergeTree` + `MATERIALIZED VIEW ... TO ...`):**
+- **Справочники (`ReplacingMergeTree ORDER BY id`):** `users`, `taxists` (водители), `tarifs`, `weather`, `dim_date`, `dim_time`.
+- **4 real-time витрины (`AggregatingMergeTree` с полным ключом `ORDER BY` + `MATERIALIZED VIEW ... TO ...`):**
   - `trips_by_hour` (`trips_by_hour_mv`) — спрос, длительность, чек и водители по часам и части суток;
   - `trips_by_weekday` (`trips_by_weekday_mv`) — нагрузка по дням недели (будни/выходные);
   - `trips_by_tarif` (`trips_by_tarif_mv`) — объём и средний чек по тарифам;

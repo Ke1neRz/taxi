@@ -94,8 +94,11 @@ def test_provision_creates_required_viz_types_and_mv_datasets() -> None:
     viz_types = {viz for _, viz, _, _ in client.charts.values()}
     assert {"big_number_total", "echarts_timeseries_line", "pie", "dist_bar", "table"} <= viz_types
 
+    top_drivers_params = client.charts["Топ-10 водителей по поездкам"][3]
+    assert top_drivers_params["groupby"] == ["taxist_id", "driver_name", "car_model"]
 
-def test_build_dashboard_links_charts_and_configures_time_and_tariff_filters() -> None:
+
+def test_build_dashboard_links_charts_and_scopes_both_filters_to_top_drivers() -> None:
     client = FakeSupersetClient()
     resources = provision_dashboard.provision_datasets_and_charts(
         client,  # type: ignore[arg-type]
@@ -116,6 +119,13 @@ def test_build_dashboard_links_charts_and_configures_time_and_tariff_filters() -
     assert len(filters) == 2
     assert filters[0]["filterType"] == "filter_time"
     assert filters[1]["filterType"] == "filter_select"
+    top_drivers_id = resources.charts["TOP-DRIVERS"]
+    assert top_drivers_id in filters[0]["chartsInScope"]
+    assert top_drivers_id in filters[1]["chartsInScope"]
+    assert {"datasetId": resources.enriched_dataset_id, "column": {"name": "tarif_name"}} in (
+        filters[1]["targets"]
+    )
+
     mv_ids = {
         resources.charts["HOURLY-MV"],
         resources.charts["TARIFF-MV"],

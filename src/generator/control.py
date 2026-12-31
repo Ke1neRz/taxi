@@ -1,11 +1,4 @@
-"""Рантайм-состояние и HTTP control-plane генератора такси.
-
-``GeneratorStatus`` — потокобезопасный контейнер состояния (фаза ``init`` /
-``backfill`` / ``realtime``, текущий таймстемп, прогресс, ``batch_size``,
-``interval_seconds`` и флаг активности). ``ControlServer`` отдаёт состояние и
-принимает команды управления по HTTP (``/health``, ``/status``, ``/rate``,
-``/stop``, ``/start``).
-"""
+"""Рантайм-состояние и HTTP control-plane генератора такси."""
 
 from __future__ import annotations
 
@@ -20,7 +13,7 @@ from typing import Any
 class GeneratorStatus:
     """Потокобезопасный контейнер состояния и рантайм-параметров генерации."""
 
-    def __init__(self, batch_size: int, interval_seconds: float = 1.0) -> None:
+    def __init__(self, batch_size: int, interval_seconds: float = 2.0) -> None:
         if batch_size < 1:
             raise ValueError("batch_size должен быть >= 1")
         if interval_seconds < 0.0:
@@ -28,6 +21,7 @@ class GeneratorStatus:
         self._lock = threading.Lock()
         self._batch_size = int(batch_size)
         self._interval_seconds = float(interval_seconds)
+        self._batch_overridden = False
         self._mode = "init"
         self._current_timestamp: str | None = None
         self._progress_pct: float = 0.0
@@ -54,6 +48,13 @@ class GeneratorStatus:
     def resume(self) -> None:
         with self._lock:
             self._active = True
+
+    def set_phase_batch_size(self, value: int) -> None:
+        """Переключить дефолтный размер батча фазы, если оператор не задал свой через API."""
+
+        with self._lock:
+            if not self._batch_overridden:
+                self._batch_size = max(1, int(value))
 
     def update(
         self,
@@ -89,8 +90,11 @@ class GeneratorStatus:
                 or not 0.1 <= float(interval) <= 60.0
             ):
                 raise ValueError("interval_seconds должен быть числом от 0.1 до 60.0")
-            self._batch_size = batch_size
-            self._interval_seconds = float(interval)
+            if "batch_size" in payload:
+                self._batch_size = batch_size
+                self._batch_overridden = True
+            if "interval_seconds" in payload:
+                self._interval_seconds = float(interval)
             return self._snapshot_unlocked()
 
     def as_dict(self) -> dict[str, Any]:
@@ -127,27 +131,19 @@ class ControlServer:
 
     @property
     def address(self) -> tuple[str, int]:
-        """Вернуть фактический ``(host, port)`` сервера."""
-
         host, port = self._server.server_address[:2]
         return str(host), int(port)
 
     def start(self) -> ControlServer:
-        """Запустить HTTP-сервер в фоновом потоке."""
-
         self._thread.start()
         return self
 
     def close(self) -> None:
-        """Остановить HTTP-сервер и дождаться завершения фонового потока."""
-
         self._server.shutdown()
         self._server.server_close()
         self._thread.join(timeout=2.0)
 
     def stop(self) -> None:
-        """Синоним ``close()`` для совместимости с паттерном ``proj_example``."""
-
         self.close()
 
     @staticmethod

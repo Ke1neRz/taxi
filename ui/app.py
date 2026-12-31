@@ -37,7 +37,7 @@ CLICKHOUSE: dict[str, Any] = {
 GENERATOR_URL = os.environ.get("GENERATOR_CONTROL_URL", "http://generator:8080").rstrip("/")
 SUPERSET_URL = os.environ.get("SUPERSET_URL", "http://superset:8088").rstrip("/")
 JUPYTER_URL = os.environ.get("JUPYTER_URL", "http://jupyter:8888").rstrip("/")
-JUPYTER_TOKEN = os.environ.get("JUPYTER_TOKEN", "taxi")
+JUPYTER_TOKEN = os.environ.get("JUPYTER_TOKEN", "")
 DOCKER_PROXY_URL = os.environ.get("DOCKER_PROXY_URL", "http://docker-socket-proxy:2375").rstrip("/")
 SUPERSET_PUBLIC_URL = os.environ.get("SUPERSET_PUBLIC_URL", "http://localhost:8088").rstrip("/")
 JUPYTER_PUBLIC_URL = os.environ.get("JUPYTER_PUBLIC_URL", "http://localhost:8888").rstrip("/")
@@ -314,6 +314,16 @@ def control_start() -> dict[str, Any]:
         ) from exc
 
 
+MV_KEY_COUNTS: dict[str, str] = {
+    "trips_by_hour": f"SELECT uniqExact(hour_start, part_of_day) FROM {DATABASE}.trips_by_hour",
+    "trips_by_weekday": (
+        f"SELECT uniqExact(day_of_week, part_of_week) FROM {DATABASE}.trips_by_weekday"
+    ),
+    "trips_by_tarif": f"SELECT uniqExact(tarif) FROM {DATABASE}.trips_by_tarif",
+    "trips_by_weather": f"SELECT uniqExact(weather) FROM {DATABASE}.trips_by_weather",
+}
+
+
 @app.get("/api/tables")
 def tables() -> dict[str, Any]:
     try:
@@ -323,6 +333,9 @@ def tables() -> dict[str, Any]:
             {"db": DATABASE},
         ).result_rows
         counts = {str(name): int(total) for name, total in rows}
+        for mv_name, count_sql in MV_KEY_COUNTS.items():
+            if mv_name in counts:
+                counts[mv_name] = int(_query(count_sql).result_rows[0][0] or 0)
         items = [
             {"table": key, "label": label, "rows": counts.get(key, 0)}
             for key, label in ALLOWED_TABLES.items()

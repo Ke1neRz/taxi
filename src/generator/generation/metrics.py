@@ -14,6 +14,10 @@ from datetime import datetime
 
 from generator.models import Route, Tarif, Taxist, Weather, WeatherKind
 
+MIN_TRIP_COST = 150.0
+MAX_NORMAL_TRIP_COST = 1500.0
+MAX_ANOMALY_TRIP_COST = 2000.0
+
 _WEATHER_DURATION_MULTIPLIER: dict[str, float] = {
     WeatherKind.CLEAR.value: 1.0,
     WeatherKind.CLOUDY.value: 1.05,
@@ -81,8 +85,15 @@ class DurationSampler(MetricSampler):
 class CostSampler(MetricSampler):
     """Стоимость поездки: тариф + расстояние + время + surge от спроса и погоды."""
 
-    def __init__(self, per_minute_rate: float = 8.0) -> None:
+    def __init__(
+        self,
+        per_minute_rate: float = 3.0,
+        min_cost: float = MIN_TRIP_COST,
+        max_cost: float = MAX_NORMAL_TRIP_COST,
+    ) -> None:
         self._per_minute_rate = per_minute_rate
+        self._min_cost = min_cost
+        self._max_cost = max_cost
 
     def sample(self, ctx: TripContext, rng: random.Random) -> float:
         base = (
@@ -93,7 +104,8 @@ class CostSampler(MetricSampler):
         demand_surge = 1.0 + max(0.0, ctx.demand - 0.5) * 0.35
         weather_surge = _WEATHER_COST_MULTIPLIER.get(ctx.weather.weather, 1.0)
         noise = rng.uniform(0.96, 1.04)
-        return round(base * demand_surge * weather_surge * noise, 2)
+        raw = base * demand_surge * weather_surge * noise
+        return round(_clamp(raw, self._min_cost, self._max_cost), 2)
 
 
 class DriverSupplySampler(MetricSampler):

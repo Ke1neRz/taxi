@@ -1,8 +1,8 @@
 """Тонкий REST-клиент Apache Superset без глобального изменяемого состояния.
 
 Используется скриптами ``provision_dashboard.py``, ``build_dashboard.py``
-и ``verify_all.py`` для авторизации (JWT + CSRF + cookie jar), создания
-датасетов/чартов/дашборда и проверки выполнения запросов ``/chart/data``.
+и ``verify_all.py`` для авторизации (JWT + CSRF + cookie jar + retry при
+прогреве API), создания датасетов/чартов/дашборда и проверки ``/chart/data``.
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ from __future__ import annotations
 import http.cookiejar
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 from typing import Any
@@ -48,36 +49,57 @@ class SupersetClient:
         )
         try:
             with self._opener.open(req, timeout=self._timeout) as response:
-                return json.loads(response.read().decode("utf-8") or "{}")
+                data = json.loads(response.read().decode("utf-8") or "{}")
+                return data if isinstance(data, dict) else {}
         except urllib.error.HTTPError as error:
             details = error.read().decode("utf-8", errors="replace")
             raise RuntimeError(
                 f"Superset API {method} {path}: {error.code} {details}"
             ) from error
+        except urllib.error.URLError as error:
+            raise RuntimeError(f"Superset API {method} {path}: {error.reason}") from error
 
-    def login(self, username: str | None = None, password: str | None = None) -> None:
-        """Авторизоваться и получить JWT + CSRF token."""
+    def login(
+        self,
+        username: str | None = None,
+        password: str | None = None,
+        *,
+        max_attempts: int = 6,
+        base_delay: float = 2.0,
+    ) -> None:
+        """Авторизоваться с retry/backoff при прогреве Superset и получить JWT + CSRF."""
 
         user = username or os.environ["SUPERSET_ADMIN_USER"]
         pwd = password or os.environ["SUPERSET_ADMIN_PASSWORD"]
-        result = self.request(
-            "POST",
-            "/security/login",
-            {"username": user, "password": pwd, "provider": "db", "refresh": True},
-        )
-        self._token = str(result["access_token"])
-        csrf = self.request("GET", "/security/csrf_token/").get("result")
-        self._csrf_token = str(csrf) if csrf else None
+        last_error: Exception | None = None
+        for attempt in range(1, max(1, max_attempts) + 1):
+            try:
+                result = self.request(
+                    "POST",
+                    "/security/login",
+                    {"username": user, "password": pwd, "provider": "db", "refresh": True},
+                )
+                self._token = str(result["access_token"])
+                csrf = self.request("GET", "/security/csrf_token/").get("result")
+                self._csrf_token = str(csrf) if csrf else None
+                return
+            except Exception as exc:
+                last_error = exc
+                if attempt >= max_attempts:
+                    break
+                delay = min(15.0, base_delay * (1.5 ** (attempt - 1)))
+                print(
+                    f"[superset-client] login attempt {attempt}/{max_attempts} failed "
+                    f"({exc}); retrying in {delay:.1f}s"
+                )
+                time.sleep(delay)
+        raise RuntimeError(f"Superset login failed after {max_attempts} attempts") from last_error
 
     def list_items(self, path: str) -> list[dict[str, Any]]:
-        """Вернуть массив ``result`` из list endpoint Superset."""
-
         items = self.request("GET", path).get("result", [])
         return list(items) if isinstance(items, list) else []
 
     def find_database_id(self, database_name: str) -> int:
-        """Найти ID зарегистрированного подключения БД по имени."""
-
         for item in self.list_items("/database/?q=(page_size:100)"):
             if item.get("database_name") == database_name:
                 return int(item["id"])
@@ -91,8 +113,6 @@ class SupersetClient:
         schema: str,
         sql: str | None = None,
     ) -> int:
-        """Найти или создать physical/virtual dataset и вернуть его ID."""
-
         for dataset in self.list_items("/dataset/?q=(page_size:500)"):
             if dataset.get("table_name") == table_name and dataset.get("schema") == schema:
                 ds_id = int(dataset["id"])
@@ -122,8 +142,6 @@ class SupersetClient:
         dataset_id: int,
         params: dict[str, Any],
     ) -> int:
-        """Идемпотентно создать или обновить чарт с указанными параметрами."""
-
         existing = next(
             (
                 chart

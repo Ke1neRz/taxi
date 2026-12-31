@@ -27,20 +27,30 @@ def weekly_demand_factor(at: datetime) -> float:
     return 0.95 if at.weekday() < 5 else 0.72
 
 
-def trend_factor(at: datetime, origin: datetime) -> float:
-    """Вернуть плавный линейный тренд роста спроса (до +35% за год)."""
+def trend_factor(at: datetime, origin: datetime, horizon_days: float = 365.0) -> float:
+    """Вернуть плавный линейный тренд роста спроса (до +35% за ``horizon_days``)."""
 
+    horizon = max(1.0, horizon_days)
     days = max(0.0, (at - origin).total_seconds() / 86400.0)
-    return 1.0 + min(days, 365.0) / 365.0 * 0.35
+    return 1.0 + min(days, horizon) / horizon * 0.35
 
 
-def demand_factor(at: datetime, origin: datetime) -> float:
+def demand_factor(at: datetime, origin: datetime, horizon_days: float = 365.0) -> float:
     """Объединить суточную сезонность, день недели и долгосрочный тренд."""
 
-    return diurnal_demand_factor(at) * weekly_demand_factor(at) * trend_factor(at, origin)
+    return (
+        diurnal_demand_factor(at)
+        * weekly_demand_factor(at)
+        * trend_factor(at, origin, horizon_days)
+    )
 
 
-def seasonal_step_seconds(at: datetime, origin: datetime, base_step_seconds: float) -> float:
+def seasonal_step_seconds(
+    at: datetime,
+    origin: datetime,
+    base_step_seconds: float,
+    horizon_days: float = 365.0,
+) -> float:
     """Рассчитать интервал между историческими поездками обратно пропорционально спросу.
 
     В часы пик и по мере роста тренда шаг короче (событий больше),
@@ -49,5 +59,5 @@ def seasonal_step_seconds(at: datetime, origin: datetime, base_step_seconds: flo
 
     if base_step_seconds <= 0.0:
         raise ValueError("базовый шаг времени должен быть положительным")
-    factor = max(0.12, demand_factor(at, origin))
+    factor = max(0.12, demand_factor(at, origin, horizon_days))
     return base_step_seconds / factor

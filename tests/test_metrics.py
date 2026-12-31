@@ -13,7 +13,7 @@ from generator.models import GeoPoint, Route, Tarif, Taxist, Weather, WeatherKin
 
 def _ctx(*, demand: float = 0.8, weather: str = WeatherKind.CLEAR.value) -> TripContext:
     route = Route(GeoPoint(55.75, 37.61), GeoPoint(55.80, 37.69), (), distance_km=10.0)
-    tarif = Tarif(1, "comfort", 260.0, 45.0, "Тариф comfort")
+    tarif = Tarif(1, "comfort", 138.0, 14.6, "Тариф comfort")
     taxist = Taxist(
         id=1,
         name="Иван",

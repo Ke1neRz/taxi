@@ -18,12 +18,12 @@
 
 ## О проекте и предметной области
 
-Предметная область — **«Такси / доставка» (вариант 5)**: поток поездок такси со связанными справочниками (`taxists`, `users`, `tarifs`, `weather`, `dim_date`, `dim_time`).
+Предметная область — **«Такси / доставка» (вариант 5)**: поток поездок такси со связанными справочниками (`taxists`, `users`, `tarifs`, `weather`, `dim_date`, `dim_time`). **Зерно таблицы фактов `taxi.trips` — одна строка соответствует одной завершённой поездке.**
 
 Каждая поездка (`taxi.trips`) содержит все обязательные поля предметной области — координаты отправления и назначения (`start_latitude`, `start_longitude`, `end_latitude`, `end_longitude`), расстояние (`distance_km`), стоимость (`cost`), рейтинг (`rating`), а также длительность (`travel_time_seconds`), размерности (`tarif_name`, `weather_category`), количество доступных водителей (`taxist_count`), флаг аномалии (`is_anomaly`) и внешние ключи на справочники (включая справочник водителей `taxi.taxists`).
 
 Ключевые возможности:
-- **Двухфазная генерация:** быстрый сезонный бэкфилл исторических данных с ростом по тренду + непрерывный realtime-поток батчами (не по одной строке).
+- **Двухфазная генерация:** быстрый сезонный бэкфилл исторических данных с ростом по тренду + непрерывный realtime-поток батчами (не по одной строке), воспроизводимый по сиду `GENERATOR_SEED`.
 - **Реалистичная динамика:** суточная сезонность (утренний ~08:00 и вечерний ~18:00 пики, ночной спад), недельная сезонность (будни/выходные), годовой тренд спроса и 4 типа заложенных аномалий (`long_trip`, `price_spike`, `traffic_jam`, `driver_shortage`).
 - **Real-time аналитика в ClickHouse:** автоматическая инициализация схемы через SQL init-скрипт (`clickhouse/init/01_schema.sql`), партиционирование `trips` по месяцам (`PARTITION BY toYYYYMM(datetime_start)`), 4 `AggregatingMergeTree`-таблицы и 4 `Materialized View`.
 - **Полная автоматизация BI:** Apache Superset с метаданными в PostgreSQL и кэшем в Redis автоматически выполняет миграции, создаёт админа, подключение `clickhouse-connect`, датасеты, 12 графиков, дашборд с двумя интерактивными фильтрами и проверяет все чарты через REST API.
@@ -109,7 +109,7 @@ docker compose down
 | **ClickHouse HTTP / Native** | `http://localhost:8123` (`9000` TCP) | `default` / пустой пароль |
 | **Generator Control API** | `http://localhost:8080` | `/health`, `/status`, `/rate`; `POST /rate`, `/stop`, `/start` |
 | **Apache Superset** | `http://localhost:8088` | `admin` / `change-me-local` |
-| **JupyterLab** | `http://localhost:8888/lab` | токен `taxi` (`JUPYTER_TOKEN`) |
+| **JupyterLab** | `http://localhost:8888/lab` | токен `change-me-jupyter-token` (`JUPYTER_TOKEN` из `.env`) |
 | **Taxi Operations UI** | `http://localhost:8090` | без авторизации (локальный доступ) |
 | **Superset PostgreSQL** | внутренняя сеть (`5432`) | `superset` / `change-me-local` |
 | **Superset Redis** | внутренняя сеть (`6379`) | без пароля (внутренняя сеть Compose) |
@@ -132,17 +132,17 @@ docker compose down
 
 ![Суточная динамика поездок по часам](docs/images/jupyter-diurnal.png)
 
-Помесячный тренд роста объёма поездок и недельная сезонность (MV `trips_by_weekday`):
+Дневной тренд роста объёма поездок (по полным суткам) и недельная сезонность (MV `trips_by_weekday`):
 
-![Тренд по месяцам и поездки по дням недели](docs/images/jupyter-trend-weekday.png)
+![Дневной тренд и поездки по дням недели](docs/images/jupyter-trend-weekday.png)
 
 Распределение по тарифам и влияние погоды на стоимость поездки (MV `trips_by_tarif`, `trips_by_weather`):
 
 ![Тарифы и погодные условия](docs/images/jupyter-tariffs-weather.png)
 
-Обнаружение аномалий по месяцам (`is_anomaly = 1`, ~2.05% потока):
+Обнаружение аномалий по дням (`is_anomaly = 1`, ~2% потока):
 
-![Обнаруженные аномалии по месяцам](docs/images/jupyter-anomalies.png)
+![Обнаруженные аномалии по дням](docs/images/jupyter-anomalies.png)
 
 ### Taxi Operations UI (второй потребитель данных)
 
@@ -177,7 +177,7 @@ docker logs superset-dashboard-provisioner
 
 ### 3. Проверка Jupyter Notebook
 
-Откройте `http://localhost:8888/lab` (токен `taxi`), выберите `taxi_analysis.ipynb` и запустите **Run → Run All Cells** (либо через CLI):
+Откройте `http://localhost:8888/lab` (значение `JUPYTER_TOKEN` из `.env`), выберите `taxi_analysis.ipynb` и запустите **Run → Run All Cells** (либо через CLI):
 
 ```bash
 docker exec taxi-jupyter jupyter nbconvert --to notebook --execute --inplace /home/jovyan/work/taxi_analysis.ipynb
@@ -202,7 +202,7 @@ docker exec clickhouse clickhouse-client --query "SELECT count() FROM taxi.trips
 uv sync
 uv run pytest
 uv run ruff check .
-uv run mypy src
+uv run mypy src superset ui
 ```
 
 Локальные демо генератора:

@@ -16,10 +16,10 @@ def _service() -> tuple[GeneratorService, InMemoryRepository, GeneratorStatus]:
     settings = Settings(
         generator=GeneratorSettings(
             batch_size=4,
-            interval_seconds=0.0,
-            backfill_start="2026-01-05T07:40:00",
-            backfill_step_seconds=180.0,
-            realtime_batch_size=6,
+            interval_seconds=0.5,
+            backfill_start="2026-01-05T07:55:00",
+            backfill_step_seconds=120.0,
+            realtime_batch_size=3,
             seed=5,
         ),
         clickhouse=ClickHouseSettings(),
@@ -55,11 +55,12 @@ def _service() -> tuple[GeneratorService, InMemoryRepository, GeneratorStatus]:
     return service, repository, status
 
 
-def test_backfill_writes_seasonal_historical_batches_until_clock() -> None:
+def test_backfill_writes_seasonal_historical_batches_and_preloads_dim_time() -> None:
     service, repository, status = _service()
 
     service._repository.ensure_schema()
     service._write_reference_tables()
+    assert len(repository.times) == 1440
     service._backfill()
 
     assert repository.trips
@@ -77,8 +78,7 @@ def test_run_once_writes_references_and_trip_batch_and_resumes_ids() -> None:
     service.run_once()
     assert len(repository.users) == 20
     assert len(repository.trips) == 4
-    first_max_id = repository.max_trip_id()
-    assert first_max_id == 4
+    assert repository.max_trip_id() == 4
 
     service.run_once()
     assert len(repository.trips) == 8
@@ -86,16 +86,28 @@ def test_run_once_writes_references_and_trip_batch_and_resumes_ids() -> None:
     assert len({trip.id for trip in repository.trips}) == 8
 
 
-def test_realtime_writes_batches_and_respects_stop_event() -> None:
+def test_realtime_respects_runtime_batch_size_and_interval_updates() -> None:
     service, repository, status = _service()
+    sleeps: list[float] = []
+    service._sleep_fn = sleeps.append
+    service._monotonic = lambda: 0.0
+    status.set_rate({"batch_size": 7, "interval_seconds": 4.5})
     stop_event = service._stop_event
 
     def stop_after_first_insert(trips: list) -> None:  # type: ignore[type-arg]
         InMemoryRepository.insert_trips(repository, trips)
+
+    original_sleep = sleeps.append
+
+    def record_and_stop(delay: float) -> None:
+        original_sleep(delay)
         stop_event.set()
 
+    service._sleep_fn = record_and_stop
     repository.insert_trips = stop_after_first_insert  # type: ignore[method-assign]
     service._run_realtime()
 
-    assert len(repository.trips) >= 2
+    assert 2 <= len(repository.trips) <= 7
     assert status.as_dict()["mode"] == "realtime"
+    assert status.as_dict()["batch_size"] == 7
+    assert sleeps == [4.5]
