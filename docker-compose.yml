@@ -52,7 +52,7 @@ services:
       GENERATOR_WEATHER_TYPES: "${GENERATOR_WEATHER_TYPES:-clear,cloudy,rain,snow}"
       GENERATOR_LOG_LEVEL: "${GENERATOR_LOG_LEVEL:-INFO}"
       GENERATOR_CONTROL_HOST: "0.0.0.0"
-      GENERATOR_CONTROL_PORT: "${GENERATOR_CONTROL_PORT:-8080}"
+      GENERATOR_CONTROL_PORT: "8080"
     command: ["python", "-m", "generator", "--repository", "clickhouse"]
     ports:
       - "${GENERATOR_CONTROL_PORT:-8080}:8080"
@@ -218,7 +218,7 @@ services:
       CLICKHOUSE_DATABASE: "${CLICKHOUSE_DATABASE:-taxi}"
       CLICKHOUSE_USER: "${CLICKHOUSE_USER:-default}"
       CLICKHOUSE_PASSWORD: "${CLICKHOUSE_PASSWORD:-}"
-      GENERATOR_CONTROL_URL: "http://generator:${GENERATOR_CONTROL_PORT:-8080}"
+      GENERATOR_CONTROL_URL: "http://generator:8080"
       SUPERSET_URL: "http://superset:8088"
       JUPYTER_URL: "http://jupyter:8888"
       JUPYTER_TOKEN: "${JUPYTER_TOKEN:-taxi}"

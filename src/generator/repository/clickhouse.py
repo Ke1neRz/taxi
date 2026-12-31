@@ -228,8 +228,8 @@ class ClickHouseRepository(Repository):
                 "trips_by_weekday",
                 "arrayElement(['понедельник', 'вторник', 'среда', 'четверг', "
                 "'пятница', 'суббота', 'воскресенье'], "
-                "toDayOfWeek(datetime_start, 1)) AS day_of_week, "
-                "multiIf(toDayOfWeek(datetime_start, 1) >= 6, 'выходные', 'будни') "
+                "toDayOfWeek(datetime_start)) AS day_of_week, "
+                "multiIf(toDayOfWeek(datetime_start) >= 6, 'выходные', 'будни') "
                 "AS part_of_week, "
                 "countState() AS count_trip, "
                 "avgState(travel_time_seconds) AS avg_travel_time, avgState(cost) AS average_cost",

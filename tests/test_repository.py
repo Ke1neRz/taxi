@@ -79,6 +79,9 @@ def test_clickhouse_repository_creates_four_materialized_views() -> None:
         assert any(table_name in command for command in commands)
         assert any("MATERIALIZED VIEW" in command for command in commands)
     assert sum("AggregatingMergeTree" in command for command in commands) == 4
+    weekday_mv = next(cmd for cmd in commands if "trips_by_weekday_mv" in cmd)
+    assert "toDayOfWeek(datetime_start)" in weekday_mv
+    assert "toDayOfWeek(datetime_start, 1)" not in weekday_mv
 
 
 def test_clickhouse_repository_replaces_reference_rows_idempotently() -> None:

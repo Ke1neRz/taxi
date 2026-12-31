@@ -95,7 +95,11 @@ class SupersetClient:
 
         for dataset in self.list_items("/dataset/?q=(page_size:500)"):
             if dataset.get("table_name") == table_name and dataset.get("schema") == schema:
-                return int(dataset["id"])
+                ds_id = int(dataset["id"])
+                if sql is not None:
+                    self.request("PUT", f"/dataset/{ds_id}", {"sql": sql})
+                    self.request("PUT", f"/dataset/{ds_id}/refresh")
+                return ds_id
 
         payload: dict[str, Any] = {
             "database": database_id,
@@ -148,8 +152,38 @@ class SupersetClient:
     def verify_chart(self, dataset_id: int, params: dict[str, Any]) -> tuple[bool, str]:
         """Проверить выполнение SQL-запроса чарта через ``POST /chart/data``."""
 
-        query = dict(params)
-        query.pop("datasource", None)
+        metrics = list(params.get("metrics") or [])
+        if not metrics and params.get("metric"):
+            metrics = [params["metric"]]
+
+        columns: list[Any] = list(params.get("groupby") or [])
+        x_axis = params.get("x_axis")
+        if x_axis and x_axis not in columns:
+            time_grain = params.get("time_grain_sqla")
+            if time_grain:
+                columns.insert(
+                    0,
+                    {
+                        "timeGrain": time_grain,
+                        "columnType": "BASE_AXIS",
+                        "sqlExpression": x_axis,
+                        "label": x_axis,
+                        "expressionType": "SQL",
+                    },
+                )
+            else:
+                columns.insert(0, x_axis)
+
+        query: dict[str, Any] = {
+            "metrics": metrics,
+            "columns": columns,
+            "row_limit": int(params.get("row_limit", 1000)),
+        }
+        if params.get("granularity_sqla"):
+            query["granularity"] = params["granularity_sqla"]
+        if params.get("time_range"):
+            query["time_range"] = params["time_range"]
+
         payload = {
             "datasource": {"id": dataset_id, "type": "table"},
             "queries": [query],

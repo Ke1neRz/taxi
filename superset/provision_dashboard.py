@@ -68,7 +68,8 @@ def mv_sql_definitions(database: str = CLICKHOUSE_DATABASE) -> dict[str, str]:
             f"FROM {database}.trips_by_weekday GROUP BY day_of_week, part_of_week"
         ),
         "taxi_trips_by_hour": (
-            "SELECT hour_start, part_of_day, countMerge(count_trip) AS trip_count, "
+            "SELECT leftPad(toString(hour_start), 2, '0') AS hour_label, "
+            "part_of_day, countMerge(count_trip) AS trip_count, "
             "round(avgMerge(avg_travel_time) / 60.0, 2) AS avg_duration_min, "
             "round(avgMerge(average_cost), 2) AS avg_cost "
             f"FROM {database}.trips_by_hour GROUP BY hour_start, part_of_day"
@@ -264,7 +265,8 @@ def provision_datasets_and_charts(
                 "viz_type": "dist_bar",
                 "time_range": "No filter",
                 "metrics": [simple_metric("trip_count", "SUM", "Поездки")],
-                "groupby": ["hour_start"],
+                "groupby": ["hour_label"],
+                "order_bars": True,
                 "adhoc_filters": [],
                 "row_limit": 24,
             },
